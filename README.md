@@ -1,0 +1,139 @@
+# TaskbarDrawer
+
+A second row of apps above the Windows 11 taskbar. Keep the taskbar clean with only what you use all the time, and
+hover its apps to slide up everything else, including [AppGroup](https://github.com/iandiv/AppGroup) groups.
+
+- **Leaves the taskbar alone:** nothing is patched, so Windows updates don't break it.
+- **Nothing extra to install:** it runs on the .NET Framework 4.8 that comes with Windows.
+- **Any display setup:** per-monitor scaling, any resolution, multiple monitors with their own taskbars, taskbar
+  on the top or bottom, left or center alignment, light or dark.
+- **Light:** about 1% of one CPU core and under 100 MB of memory on the machine it's developed on.
+- **Your wallpaper through the drawer:** live, even with apps in between, in TranslucentTB's color and style.
+
+## Install
+
+1. Download `TaskbarDrawer-x.y.z.zip` from [Releases](https://github.com/shawnm07/TaskbarDrawer/releases) and extract it.
+2. Run `install.cmd`.
+
+It installs for your user only, with no administrator prompt, to `%LOCALAPPDATA%\TaskbarDrawer` and starts at sign-in.
+The release isn't code-signed, so Windows SmartScreen may warn you. You can also build it yourself, below.
+
+Hover the apps on your taskbar and the drawer slides up, with TaskbarDrawer itself as its first icon. Click that
+icon for Settings. Drag apps onto the drawer to add them.
+
+To upgrade, install a newer release over it. Your settings and icons are kept. To uninstall:
+
+    powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-RemoveData]
+
+### Requirements
+
+Windows 11 x64 or ARM64 with .NET Framework 4.8 (included). Windows 10 1809 or later can install it, but it isn't
+tested there and the parts tied to the Windows 11 taskbar may not work.
+
+### Tested on
+
+Windows 11 build 26300 with monitors at 200% and 175% scaling, the taskbar on the bottom, English Windows, Wallpaper
+Engine, TranslucentTB and [this AppGroup fork](https://github.com/shawnm07/AppGroup/tree/notification-badges). Other
+setups are designed for but not yet tested, so please [open an issue](https://github.com/shawnm07/TaskbarDrawer/issues)
+if something's off. The app's own text is in English.
+
+### Optional companions
+
+- **[AppGroup](https://github.com/iandiv/AppGroup):** its groups appear in the drawer on their own.
+  [This fork](https://github.com/shawnm07/AppGroup/tree/notification-badges) adds notification badges, sharper icons and
+  exact popup placement above the drawer. With standard AppGroup the popup opens at the cursor and then moves into place.
+- **[TranslucentTB](https://github.com/TranslucentTB/TranslucentTB):** the drawer follows its color and style.
+
+`clean-taskbar.ps1` is an optional extra that hides Search, Task View, Widgets and Copilot using Windows' own settings.
+It restarts Explorer. `-Undo` restores them and `-ThumbnailDelayMs 900` slows window previews.
+
+## What's in the drawer
+1. Everything in `%LOCALAPPDATA%\TaskbarDrawer\Items` (shortcuts, files, folders), sorted by
+   name. Prefix with numbers to order them: `01 Work.lnk` shows as "Work".
+2. Every AppGroup group, found automatically in `%LOCALAPPDATA%\AppGroup\Groups`.
+   New groups appear by themselves. Hide one via right-click > Hide, or `HideGroups=` in settings.
+
+## Moving things between the bars (like the real taskbar)
+- **Taskbar → drawer:** press an app on the taskbar and drag it up. The drawer slides up, the icon
+  follows your cursor and an accent marker shows where it will land. Drop it and the app moves
+  to the drawer and is unpinned from the taskbar (`UnpinOnMove=false` keeps it on both, in separate orders). Running apps that aren't pinned work too,
+  including Store apps.
+- **One of each:** an app or group can be on both bars, but only once in the drawer. Dropping
+  something that's already there moves the existing icon to that spot and bounces it instead of
+  adding a copy, and any duplicate shortcuts already in the Items folder stay hidden.
+- **Drawer → taskbar:** drag a drawer icon onto the taskbar. Windows pins it, and once the pin
+  shows up the drawer removes its copy.
+- **Reorder:** drag icons within the drawer (other icons glide out of the way). The order is
+  saved in `order.txt`.
+- **Add from anywhere:** drop apps, files or folders from Start, Explorer or the desktop.
+
+Right-click an icon for the same menu the taskbar shows: the app's jump list (pinned, recent and
+its own tasks), the app itself, Unpin from drawer, and while it's running, Close window (plus End
+task if that's on in Settings > System > For developers). Right-click the drawer's background for:
+open drawer folder, show hidden groups, settings, reload, quit.
+
+Apps inside a group's popup get the same menu, with Run as administrator, Open file location and
+Edit this group in place of the Unpin line. Shift+right-click one for AppGroup's own menu.
+
+## Notification pings
+A red counter appears on the corner of a drawer icon when that app has an unseen notification.
+Group icons add up their apps, and the Start button on the taskbar shows the total so you can see
+it with the drawer closed. A ping clears when you open the app or dismiss the notification.
+Counts come from the Windows notification store and from window titles like "(3) Inbox", the same
+sources the AppGroup fork uses. Turn them off with `Badges=` and `StartBadge=` in settings.
+
+## Wallpaper through the drawer
+
+`WallpaperBackground` (Settings > Appearance, on by default) shows the desktop background behind the icons, like a
+clear taskbar under TranslucentTB, even with apps in between. Animated wallpapers such as Wallpaper Engine stay live.
+Color and style come from TranslucentTB's `desktop_appearance` (and `battery_saver_appearance` in battery saver),
+re-read each time the drawer opens. `clear` and `opaque` match exactly; `blur` and `acrylic` get only the color;
+`normal` uses the drawer's own look. Without TranslucentTB it uses 55% black.
+Desktop icons behind the drawer show too.
+While the drawer is closed this costs nothing. If Wallpaper Engine pauses, the drawer's background pauses with it.
+
+## Hidden icon and settings
+
+TaskbarDrawer has an icon in the notification area (the ^ hidden icons, unless you drag it onto the
+taskbar). Click it for Settings, Open drawer folder, Pause drawer, Restart and Quit.
+
+Settings follows the Windows Settings layout: General, Appearance, Behavior, Apps & groups,
+Notifications, Advanced and About, with a search box. Changes apply as you make them and are saved
+to `settings.ini`. Launching the exe again while it runs also opens Settings.
+
+## Behavior
+- Clicking an app with several windows holds its previews open; the drawer stays parted around them
+  until you pick one or dismiss them.
+- Hover the apps on the taskbar, or within `AppsPadding` of them (not Start, the tray or the empty
+  ends), for `HoverDelayMs` and the
+  drawer slides up. Right-clicking an app opens its menu over the drawer, which stays until you
+  choose something or move away; it leaves `HideDelayMs` after
+  the cursor exits both. Clicking the taskbar (an app, Start…) dismisses it.
+- It stays out of the way of Start, Search, Quick Settings, tray overflow, and window-preview
+  thumbnails.
+- When a taskbar app's window preview appears, the drawer parts around it. It waits until the preview
+  is really on screen, so it never parts just because the cursor rested on an app.
+- `settings.ini` changes apply live.
+
+## Build
+
+    powershell -ExecutionPolicy Bypass -File build.ps1     ->  bin\TaskbarDrawer.exe
+    powershell -ExecutionPolicy Bypass -File install.ps1   builds and installs from source
+    powershell -ExecutionPolicy Bypass -File package.ps1   ->  dist\TaskbarDrawer-x.y.z.zip
+
+It compiles with the C# compiler built into Windows, so no SDK is needed. Pushing a tag like `v1.0.0` publishes a
+release through GitHub Actions.
+
+    TaskbarDrawer.exe --preview=8    show the drawer for 8 seconds without hovering
+    TaskbarDrawer.exe --settings     open Settings
+    TaskbarDrawer.exe --tray-menu    open the hidden icon's menu
+    TaskbarDrawer.exe --exit         stop the running instance
+
+## Credits
+
+Thanks to [AppGroup](https://github.com/iandiv/AppGroup) by IanDiv and
+[TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) by Charles Milette. See [CREDITS.md](CREDITS.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
