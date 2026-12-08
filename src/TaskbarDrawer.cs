@@ -38,7 +38,7 @@ using ComDataObject = System.Runtime.InteropServices.ComTypes.IDataObject;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 [assembly: System.Reflection.AssemblyTitle("TaskbarDrawer")]
 [assembly: System.Reflection.AssemblyProduct("TaskbarDrawer")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
 
 namespace TaskbarDrawer
 {
