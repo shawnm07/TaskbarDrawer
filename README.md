@@ -3,7 +3,7 @@
 A second row of apps above the Windows 11 taskbar. Keep the taskbar clean with only what you use all the time, and
 hover its apps to slide up everything else, including [AppGroup](https://github.com/iandiv/AppGroup) groups.
 
-![Hovering the taskbar slides the drawer up with a live wallpaper behind it. It parts around window previews, opens a group's popup, then slides away](docs/drawer-animation.gif)
+![Hovering the taskbar slides the drawer up with a live wallpaper behind it. It parts around window previews, opens a group's popup, then slides away](docs/drawer-demo.gif)
 
 Hover to open, part around window previews, open a group, and slide away, at real speed.
 
