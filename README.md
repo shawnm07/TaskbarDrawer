@@ -3,6 +3,14 @@
 A second row of apps above the Windows 11 taskbar. Keep the taskbar clean with only what you use all the time, and
 hover its apps to slide up everything else, including [AppGroup](https://github.com/iandiv/AppGroup) groups.
 
+![The drawer with TranslucentTB: the wallpaper shows through the drawer and the taskbar, even with a window behind them](docs/drawer-translucent.png)
+
+With TranslucentTB, the wallpaper shows through the drawer and the taskbar, even with a window behind them.
+
+![The drawer with the standard Windows taskbar and its own dark background](docs/drawer-default.png)
+
+With the standard taskbar and `WallpaperBackground` turned off.
+
 - **Leaves the taskbar alone:** nothing is patched, so Windows updates don't break it.
 - **Nothing extra to install:** it runs on the .NET Framework 4.8 that comes with Windows.
 - **Any display setup:** per-monitor scaling, any resolution, multiple monitors with their own taskbars, taskbar
