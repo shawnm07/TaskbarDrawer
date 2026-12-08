@@ -48,13 +48,16 @@ namespace TaskbarDrawer
         const string ExitEventName = @"Local\TaskbarDrawer.Exit";
         const string SettingsEventName = @"Local\TaskbarDrawer.ShowSettings";
         const string TrayMenuEventName = @"Local\TaskbarDrawer.ShowTrayMenu";
+        public const string HeartbeatEventName = @"Local\TaskbarDrawer.Heartbeat";
+        public const int ExitRestart = 3; // the drawer asks its watchdog to start it again
         public static string PreviewMenuName;
         public static int PreviewSplitDelayMs = 900;
+        public static bool Supervised; // run by a Watchdog, which restarts it if it stops
 
         [STAThread]
         static int Main(string[] args)
         {
-            bool wantExit = false, wantSettings = false, wantTrayMenu = false;
+            bool wantExit = false, wantSettings = false, wantTrayMenu = false, child = false, noWatchdog = false;
             int afterPid = 0;
             int previewSeconds = 0;
             bool previewMenu = false, previewSplit = false, previewGroup = false;
@@ -62,6 +65,8 @@ namespace TaskbarDrawer
             {
                 string a = raw.TrimStart('-', '/').ToLowerInvariant();
                 if (a == "exit" || a == "quit") wantExit = true;
+                else if (a == "child") child = true;
+                else if (a == "no-watchdog") noWatchdog = true;
                 else if (a == "settings") wantSettings = true;
                 else if (a == "tray-menu") wantTrayMenu = true;
                 else if (a.StartsWith("after=")) int.TryParse(a.Substring(6), out afterPid);
@@ -91,31 +96,60 @@ namespace TaskbarDrawer
                 return 1;
             }
 
-            // A restart: the old copy has to be gone before this one can take over.
-            if (afterPid != 0)
+            // A normal launch (sign-in, Start, the installer) runs the watchdog, which runs the drawer as its child
+            // and starts it again if it crashes, is killed or stops responding. Previews run on their own.
+            if (!child && !noWatchdog && previewSeconds == 0)
             {
-                try { using (var old = Process.GetProcessById(afterPid)) old.WaitForExit(5000); }
-                catch (Exception) { }
+                if (afterPid != 0) WaitForExit(afterPid);
+                string first = wantTrayMenu ? "--tray-menu" : wantSettings ? "--settings" : "";
+                return Watchdog.Run(first, () => Signal(wantTrayMenu ? TrayMenuEventName : SettingsEventName));
             }
+            Supervised = child;
+            return RunDrawer(afterPid, previewSeconds, previewMenu, previewSplit, previewGroup, wantSettings, wantTrayMenu);
+        }
+
+        static void WaitForExit(int pid)
+        {
+            try { using (var old = Process.GetProcessById(pid)) old.WaitForExit(5000); }
+            catch (Exception) { }
+        }
+
+        // Kept out of Main so the watchdog never loads WPF: it stays a few MB.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static int RunDrawer(int afterPid, int previewSeconds, bool previewMenu, bool previewSplit, bool previewGroup,
+                             bool wantSettings, bool wantTrayMenu)
+        {
+            // A restart: the old copy has to be gone before this one can take over.
+            if (afterPid != 0) WaitForExit(afterPid);
 
             bool created;
             using (var mutex = new Mutex(true, MutexName, out created))
             {
                 if (!created)
                 {
+                    // A copy from before the watchdog is still running: leave it be.
+                    if (Supervised) { Log.Write("Already running without the watchdog; it takes over after a restart"); return 0; }
                     // Already running: opening it again means "show me", unless this was only a preview.
                     if (previewSeconds == 0) Signal(wantTrayMenu ? TrayMenuEventName : SettingsEventName);
                     return 0;
                 }
 
+                // Anything that would end the process gets written down first, so a drawer that's gone says why.
+                AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+                    Log.Write("Crashed" + (Supervised ? " (the watchdog restarts it)" : "") + ": " + e.ExceptionObject);
+                System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (s, e) => { Log.Write(e.Exception); e.SetObserved(); };
+
                 var exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
                 var app = new Application();
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 app.DispatcherUnhandledException += (s, e) => { Log.Write(e.Exception); e.Handled = true; };
+                app.SessionEnding += (s, e) => Log.Write("Windows is " + (e.ReasonSessionEnding == ReasonSessionEnding.Shutdown ? "shutting down" : "signing out"));
+                app.Exit += (s, e) => Log.Write("Exited" + (e.ApplicationExitCode == ExitRestart ? " to restart" : ""));
 
                 var exitWatcher = new Thread(() =>
                 {
                     exitEvent.WaitOne();
+                    Log.Write("Asked to exit (--exit)");
                     app.Dispatcher.BeginInvoke(new Action(() => app.Shutdown()));
                 });
                 exitWatcher.IsBackground = true;
@@ -132,10 +166,23 @@ namespace TaskbarDrawer
                 OnSignal(TrayMenuEventName, app, window.ShowTrayMenu);
                 if (wantSettings) window.OpenSettings();
                 if (wantTrayMenu) window.ShowTrayMenu();
-                app.Run();
+                if (Supervised) StartHeartbeat(app);
+                Log.Write("Started, process " + Process.GetCurrentProcess().Id + (Supervised ? " under the watchdog" : ""));
+                int code = app.Run();
                 GC.KeepAlive(mutex);
+                return code;
             }
-            return 0;
+        }
+
+        // Tells the watchdog the drawer's UI thread is still working. If these stop, it restarts the drawer.
+        static void StartHeartbeat(Application app)
+        {
+            EventWaitHandle beat;
+            if (!EventWaitHandle.TryOpenExisting(HeartbeatEventName, out beat)) return;
+            var t = new DispatcherTimer(DispatcherPriority.Normal, app.Dispatcher) { Interval = TimeSpan.FromSeconds(2) };
+            t.Tick += (o, e) => { try { beat.Set(); } catch (Exception) { } };
+            t.Start();
+            beat.Set();
         }
 
         [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
@@ -158,6 +205,84 @@ namespace TaskbarDrawer
             });
             t.IsBackground = true;
             t.Start();
+        }
+    }
+
+    // Keeps the drawer running. It starts the drawer as a child process and starts it again when it crashes,
+    // is ended from Task Manager, or stops responding. Quitting from the drawer (exit code 0) ends both.
+    // It never touches WPF, so it costs a few MB and no CPU while it waits.
+    static class Watchdog
+    {
+        const string MutexName = @"Local\TaskbarDrawer.Watchdog";
+        const int HangMs = 45000;          // no heartbeat for this long: the drawer is stuck
+        const int FirstBeatMs = 90000;     // a slow sign-in can take a while before the first one
+        const int StableMs = 120000;       // running this long counts as healthy again
+        static readonly int[] BackoffSeconds = { 1, 2, 5, 15, 30, 60 };
+
+        public static int Run(string firstArgs, Action signalRunning)
+        {
+            bool created;
+            using (var mutex = new Mutex(true, MutexName, out created))
+            {
+                if (!created) { signalRunning(); return 0; } // already watched: opening it again means "show me"
+                using (var beat = new EventWaitHandle(false, EventResetMode.AutoReset, Program.HeartbeatEventName))
+                {
+                    string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                    int failures = 0;
+                    Log.Write("Watchdog started, process " + Process.GetCurrentProcess().Id);
+                    while (true)
+                    {
+                        if (!File.Exists(exe)) { Log.Write("Watchdog: " + exe + " is gone, stopping"); return 1; }
+                        Process p;
+                        try
+                        {
+                            p = Process.Start(new ProcessStartInfo(exe, ("--child " + firstArgs).Trim())
+                                { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
+                        }
+                        catch (Exception ex) { Log.Write("Watchdog could not start the drawer: " + ex.Message); p = null; }
+                        firstArgs = "";
+
+                        var up = Stopwatch.StartNew();
+                        string why = p == null ? "could not start" : Watch(p, beat);
+                        int code = p == null ? -1 : SafeExitCode(p);
+                        if (p != null) p.Dispose();
+                        if (why == null && code == 0) { Log.Write("Watchdog stopping: the drawer was quit"); return 0; }
+                        if (why == null && code == Program.ExitRestart) { failures = 0; continue; }
+
+                        if (up.ElapsedMilliseconds >= StableMs) failures = 0;
+                        int wait = BackoffSeconds[Math.Min(failures, BackoffSeconds.Length - 1)];
+                        failures++;
+                        Log.Write("Watchdog: the drawer " + (why ?? "exited with code 0x" + code.ToString("X")) + " after "
+                                  + (int)up.Elapsed.TotalSeconds + " s, restarting in " + wait + " s");
+                        Thread.Sleep(wait * 1000);
+                    }
+                }
+            }
+        }
+
+        // Waits for the drawer to exit. Returns null when it exits by itself, or why it had to be ended.
+        static string Watch(Process p, EventWaitHandle beat)
+        {
+            var clock = Stopwatch.StartNew();
+            long lastBeat = -1, startedAt = 0, lastLoop = 0;
+            while (!p.WaitForExit(1000))
+            {
+                long now = clock.ElapsedMilliseconds;
+                if (beat.WaitOne(0)) lastBeat = now;
+                // The watchdog itself was paused (sleep, Modern Standby): give the drawer a fresh grace period.
+                if (now - lastLoop > 5000) { if (lastBeat >= 0) lastBeat = now; else startedAt = now; }
+                lastLoop = now;
+                bool hung = lastBeat < 0 ? now - startedAt > FirstBeatMs : now - lastBeat > HangMs;
+                if (!hung) continue;
+                try { p.Kill(); p.WaitForExit(5000); } catch (Exception) { }
+                return lastBeat < 0 ? "never finished starting" : "stopped responding";
+            }
+            return null;
+        }
+
+        static int SafeExitCode(Process p)
+        {
+            try { return p.ExitCode; } catch (Exception) { return -1; }
         }
     }
 
@@ -316,8 +441,20 @@ namespace TaskbarDrawer
             {
                 string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "TaskbarDrawer.log");
                 var fi = new FileInfo(path);
-                if (fi.Exists && fi.Length > 256 * 1024) fi.Delete();
-                File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + o + Environment.NewLine);
+                if (fi.Exists && fi.Length > 256 * 1024)
+                {
+                    // Keep the previous log, so the reason for a stop isn't rotated away by later noise.
+                    string old = path + ".old";
+                    if (File.Exists(old)) File.Delete(old);
+                    File.Move(path, old);
+                }
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + o + Environment.NewLine;
+                // The watchdog and the drawer share the file: retry if the other one is writing.
+                for (int i = 0; i < 5; i++)
+                {
+                    try { File.AppendAllText(path, line); return; }
+                    catch (IOException) { Thread.Sleep(15); }
+                }
             }
             catch { }
         }
@@ -4016,10 +4153,12 @@ namespace TaskbarDrawer
             if (tray != null) { tray.Dispose(); tray = null; }
         }
 
-        public void QuitApp() { Application.Current.Shutdown(); }
+        public void QuitApp() { Log.Write("Quit from the menu"); Application.Current.Shutdown(); }
 
         public void RestartApp()
         {
+            Log.Write("Restart from the menu");
+            if (Program.Supervised) { Application.Current.Shutdown(Program.ExitRestart); return; } // the watchdog starts it again
             try
             {
                 string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;

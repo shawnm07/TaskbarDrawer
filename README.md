@@ -113,6 +113,13 @@ Settings follows the Windows Settings layout: General, Appearance, Behavior, App
 Notifications, Advanced and About, with a search box. Changes apply as you make them and are saved
 to `settings.ini`. Launching the exe again while it runs also opens Settings.
 
+## If it stops
+
+A small watchdog process keeps the drawer running. If the drawer crashes, is ended from Task Manager or stops
+responding for 45 seconds, the watchdog starts it again, waiting a little longer each time if it keeps failing.
+Quit from the menu or `--exit` stops both. Every start, stop and restart is written to `TaskbarDrawer.log` in
+`%LOCALAPPDATA%\TaskbarDrawer`, with the reason.
+
 ## Behavior
 - Clicking an app with several windows holds its previews open; the drawer stays parted around them
   until you pick one or dismiss them.
@@ -140,6 +147,7 @@ release through GitHub Actions.
     TaskbarDrawer.exe --settings     open Settings
     TaskbarDrawer.exe --tray-menu    open the hidden icon's menu
     TaskbarDrawer.exe --exit         stop the running instance
+    TaskbarDrawer.exe --no-watchdog  run without the watchdog, for debugging
 
 ## Credits
 
