@@ -56,8 +56,11 @@ Write-Host "Wrote $out"
 
 $validated = $false
 if (Get-Command winget -ErrorAction SilentlyContinue) {
-    winget validate --manifest $out --disable-interactivity
-    if ($LASTEXITCODE -ne 0) { throw 'winget says the manifest is wrong' }
+    $said = winget validate --manifest $out --disable-interactivity
+    $code = $LASTEXITCODE
+    $said | Write-Host
+    # Warnings have an exit code of their own, and which ones there are depends on how new this winget is.
+    if ($code -ne 0 -and -not ($said -match 'succeeded with warnings')) { throw "winget says the manifest is wrong ($code)" }
     $validated = $true
 }
 if (-not $Submit) { return }
