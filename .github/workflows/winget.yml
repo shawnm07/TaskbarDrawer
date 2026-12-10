@@ -1,0 +1,33 @@
+# Submits a release to winget. The release workflow runs this after publishing; to try again, run it from the Actions tab.
+# Needs a secret called WINGET_TOKEN: a classic personal access token with the public_repo scope. Without it, it's skipped.
+name: winget
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      WINGET_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to submit, such as v1.2.3
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  submit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Submit to winget
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if (-not $env:GH_TOKEN) { Write-Host '::warning::Not submitted to winget: there is no WINGET_TOKEN secret.'; exit 0 }
+          .\winget-submit.ps1 -Tag $env:TAG -Submit

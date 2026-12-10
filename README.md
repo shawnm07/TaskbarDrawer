@@ -186,7 +186,7 @@ Settings. Every start, stop and restart is written to `TaskbarDrawer.log` in
 
 It compiles with the C# compiler built into Windows, so no SDK is needed. The download with AppGroup also needs git and the
 .NET 8 SDK or later, to build AppGroup from its own repository. Pushing a tag like `v1.0.0` publishes a
-release through GitHub Actions.
+release through GitHub Actions and submits it to winget, where Microsoft's volunteers approve each version.
 
     TaskbarDrawer.exe --preview=8    show the drawer for 8 seconds without hovering
     TaskbarDrawer.exe --settings     open Settings
