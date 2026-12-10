@@ -22,6 +22,7 @@ function Invoke-GitHub([string]$Path, $Body, [switch]$OrNull) {
     }
     $said = & gh @ghArgs 2>&1
     $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0 # errors are thrown from here on; left as it was, it would fail the workflow when nothing's wrong
     if ($file) { Remove-Item $file }
     if ($code -eq 0) { return ($said | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }) -join "`n" | ConvertFrom-Json }
     $why = ($said | ForEach-Object { "$_" }) -join ' '
@@ -58,6 +59,7 @@ $validated = $false
 if (Get-Command winget -ErrorAction SilentlyContinue) {
     $said = winget validate --manifest $out --disable-interactivity
     $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
     $said | Write-Host
     # Warnings have an exit code of their own, and which ones there are depends on how new this winget is.
     if ($code -ne 0 -and -not ($said -match 'succeeded with warnings')) { throw "winget says the manifest is wrong ($code)" }
