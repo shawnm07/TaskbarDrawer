@@ -38,7 +38,7 @@ using ComDataObject = System.Runtime.InteropServices.ComTypes.IDataObject;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 [assembly: System.Reflection.AssemblyTitle("TaskbarDrawer")]
 [assembly: System.Reflection.AssemblyProduct("TaskbarDrawer")]
-[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.2.0")]
 
 namespace TaskbarDrawer
 {
@@ -53,11 +53,12 @@ namespace TaskbarDrawer
         public static string PreviewMenuName;
         public static int PreviewSplitDelayMs = 900;
         public static bool Supervised; // run by a Watchdog, which restarts it if it stops
+        public static bool Basic;      // it kept stopping: run without what a Windows update is most likely to have broken
 
         [STAThread]
         static int Main(string[] args)
         {
-            bool wantExit = false, wantSettings = false, wantTrayMenu = false, child = false, noWatchdog = false;
+            bool wantExit = false, wantSettings = false, wantTrayMenu = false, child = false, noWatchdog = false, welcome = false, uninstall = false, quiet = false, restorePreviews = false, uninstallAppGroup = false;
             int afterPid = 0;
             int previewSeconds = 0;
             bool previewMenu = false, previewSplit = false, previewGroup = false;
@@ -67,7 +68,13 @@ namespace TaskbarDrawer
                 if (a == "exit" || a == "quit") wantExit = true;
                 else if (a == "child") child = true;
                 else if (a == "no-watchdog") noWatchdog = true;
+                else if (a == "basic") Basic = true;
                 else if (a == "settings") wantSettings = true;
+                else if (a == "welcome") welcome = true;
+                else if (a == "uninstall") uninstall = true;
+                else if (a == "uninstall-appgroup") uninstallAppGroup = true;
+                else if (a == "quiet") quiet = true;
+                else if (a == "restore-preview-delay") restorePreviews = true;
                 else if (a == "tray-menu") wantTrayMenu = true;
                 else if (a.StartsWith("after=")) int.TryParse(a.Substring(6), out afterPid);
                 else if (a.StartsWith("preview-menu=")) { previewMenu = true; PreviewMenuName = raw.Substring(raw.IndexOf('=') + 1); if (previewSeconds == 0) previewSeconds = 8; }
@@ -96,17 +103,24 @@ namespace TaskbarDrawer
                 return 1;
             }
 
+            if (restorePreviews) { Setup.RestorePreviewDelay(); return 0; }
+            if (uninstallAppGroup) return AppGroupSetup.Uninstall(quiet);
+            if (uninstall) return Setup.Uninstall(quiet);
+            if (!child && !noWatchdog && previewSeconds == 0 && Setup.IsNeeded()) return Setup.Install();
+
             // A normal launch (sign-in, Start, the installer) runs the watchdog, which runs the drawer as its child
             // and starts it again if it crashes, is killed or stops responding. Previews run on their own.
             if (!child && !noWatchdog && previewSeconds == 0)
             {
                 if (afterPid != 0) WaitForExit(afterPid);
-                string first = wantTrayMenu ? "--tray-menu" : wantSettings ? "--settings" : "";
+                string first = wantTrayMenu ? "--tray-menu" : wantSettings ? "--settings" : welcome ? "--welcome" : "";
                 return Watchdog.Run(first, () => Signal(wantTrayMenu ? TrayMenuEventName : SettingsEventName));
             }
             Supervised = child;
-            return RunDrawer(afterPid, previewSeconds, previewMenu, previewSplit, previewGroup, wantSettings, wantTrayMenu);
+            return RunDrawer(afterPid, previewSeconds, previewMenu, previewSplit, previewGroup, wantSettings, wantTrayMenu, welcome);
         }
+
+        public static void SignalExit() { Signal(ExitEventName); }
 
         static void WaitForExit(int pid)
         {
@@ -117,7 +131,7 @@ namespace TaskbarDrawer
         // Kept out of Main so the watchdog never loads WPF: it stays a few MB.
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         static int RunDrawer(int afterPid, int previewSeconds, bool previewMenu, bool previewSplit, bool previewGroup,
-                             bool wantSettings, bool wantTrayMenu)
+                             bool wantSettings, bool wantTrayMenu, bool welcome)
         {
             // A restart: the old copy has to be gone before this one can take over.
             if (afterPid != 0) WaitForExit(afterPid);
@@ -155,6 +169,7 @@ namespace TaskbarDrawer
                 exitWatcher.IsBackground = true;
                 exitWatcher.Start();
 
+                if (previewSeconds == 0) FirstRun.Apply();
                 var settings = Settings.Load();
                 // WPF's GPU path loads the whole graphics driver into the process, about 150 MB for a small strip of
                 // icons. The drawer is a layered window, so its frames get copied back from the GPU anyway.
@@ -166,8 +181,9 @@ namespace TaskbarDrawer
                 OnSignal(TrayMenuEventName, app, window.ShowTrayMenu);
                 if (wantSettings) window.OpenSettings();
                 if (wantTrayMenu) window.ShowTrayMenu();
+                if (welcome) window.Welcome();
                 if (Supervised) StartHeartbeat(app);
-                Log.Write("Started, process " + Process.GetCurrentProcess().Id + (Supervised ? " under the watchdog" : ""));
+                Log.Write("Started, process " + Process.GetCurrentProcess().Id + (Supervised ? " under the watchdog" : "") + (Basic ? ", in basic mode" : ""));
                 int code = app.Run();
                 GC.KeepAlive(mutex);
                 return code;
@@ -218,6 +234,7 @@ namespace TaskbarDrawer
         const int FirstBeatMs = 90000;     // a slow sign-in can take a while before the first one
         const int StableMs = 120000;       // running this long counts as healthy again
         static readonly int[] BackoffSeconds = { 1, 2, 5, 15, 30, 60 };
+        const int BasicAfter = 3;          // stopping this many times in a row means something it relies on has changed
 
         public static int Run(string firstArgs, Action signalRunning)
         {
@@ -236,7 +253,7 @@ namespace TaskbarDrawer
                         Process p;
                         try
                         {
-                            p = Process.Start(new ProcessStartInfo(exe, ("--child " + firstArgs).Trim())
+                            p = Process.Start(new ProcessStartInfo(exe, ("--child " + (failures >= BasicAfter ? "--basic " : "") + firstArgs).Trim())
                                 { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
                         }
                         catch (Exception ex) { Log.Write("Watchdog could not start the drawer: " + ex.Message); p = null; }
@@ -291,11 +308,11 @@ namespace TaskbarDrawer
     sealed class Settings
     {
         public string BaseDir, SettingsPath, OrderPath, ItemsFolder, AppGroupFolder;
-        public bool IncludeAppGroupGroups = true, ShowLabels = false, HideAfterLaunch = true, PreviewSplit = true, WallpaperBackground = true, SoftwareRendering = true;
+        public bool IncludeAppGroupGroups = true, ShowLabels = false, HideAfterLaunch = true, PreviewSplit = true, WallpaperBackground = false, WallpaperAuto = false, IconSizeAuto = true, SoftwareRendering = true;
         public bool DragFromTaskbar = true, UnpinOnMove = true, RemoveAfterPin = true, Badges = true, StartBadge = true;
         public int PreviewSplitMs = 30;
         public int HoverDelayMs = 50, AppsPadding = 44, HideDelayMs = 400, AnimationMs = 20, IconSize = 28, Gap = 13;
-        public string Alignment = "auto", Theme = "dark";
+        public string Alignment = "auto", Theme = "auto";
         public HashSet<string> HideGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public static Settings Load()
@@ -317,7 +334,8 @@ namespace TaskbarDrawer
             s.HideDelayMs = Int(d, "HideDelayMs", 400, 0, 10000);
             s.AnimationMs = Int(d, "AnimationMs", 20, 0, 2000);
             s.HideAfterLaunch = Bool(d, "HideAfterLaunch", true);
-            s.WallpaperBackground = Bool(d, "WallpaperBackground", true);
+            s.WallpaperAuto = Get(d, "WallpaperBackground", "").ToLowerInvariant() == "auto";
+            s.WallpaperBackground = s.WallpaperAuto || Bool(d, "WallpaperBackground", false);
             s.SoftwareRendering = Bool(d, "SoftwareRendering", true);
             s.PreviewSplit = Bool(d, "PreviewSplit", true);
             s.PreviewSplitMs = Int(d, "PreviewSplitMs", 30, 0, 1000);
@@ -325,14 +343,16 @@ namespace TaskbarDrawer
             s.UnpinOnMove = Bool(d, "UnpinOnMove", true);
             s.RemoveAfterPin = Bool(d, "RemoveAfterPin", true);
 
+            s.IconSizeAuto = Get(d, "IconSize", "auto").ToLowerInvariant() == "auto";
             s.IconSize = Int(d, "IconSize", 28, 16, 96);
             s.ShowLabels = Bool(d, "ShowLabels", false);
             s.Badges = Bool(d, "Badges", true);
             s.StartBadge = Bool(d, "StartBadge", true);
             s.Alignment = Get(d, "Alignment", "auto").ToLowerInvariant();
-            s.Theme = Get(d, "Theme", "dark").ToLowerInvariant();
+            s.Theme = Get(d, "Theme", "auto").ToLowerInvariant();
             s.Gap = Int(d, "Gap", 13, 0, 200);
             Trace.On = Bool(d, "Trace", false);
+            if (Program.Basic) s.Badges = s.StartBadge = s.PreviewSplit = s.DragFromTaskbar = s.WallpaperBackground = s.WallpaperAuto = false;
 
             try { Directory.CreateDirectory(s.ItemsFolder); } catch (Exception ex) { Log.Write(ex); }
             return s;
@@ -368,6 +388,77 @@ namespace TaskbarDrawer
         }
     }
 
+    // How long Windows waits before showing a taskbar app's window preview. There's no setting for just that: previews
+    // follow the mouse hover time, which other apps' tooltips and menus can use too. So it's only touched when asked to,
+    // and what it was before is kept in settings.ini for uninstalling to put back.
+    static class PreviewDelay
+    {
+        public const string Key = "PreviewDelayMs";
+        public const int Default = 600;
+        const string BeforeKey = "PreviewDelayBefore";
+        const uint SPI_GETMOUSEHOVERTIME = 0x66, SPI_SETMOUSEHOVERTIME = 0x67, SPIF_UPDATEINIFILE = 1;
+
+        [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+        static extern bool SpiGet(uint action, uint param, ref uint value, uint winIni);
+        [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+        static extern bool SpiSet(uint action, uint param, IntPtr value, uint winIni);
+
+        public static int Current
+        {
+            get { uint ms = 0; return SpiGet(SPI_GETMOUSEHOVERTIME, 0, ref ms, 0) ? (int)ms : 400; }
+        }
+
+        // A new settings.ini asks for a delay of its own; someone who already has a longer one keeps it.
+        public static void ApplyDefault(string ini)
+        {
+            var d = Ini.Read(ini);
+            string v;
+            int ms;
+            if (d.ContainsKey(BeforeKey) || !d.TryGetValue(Key, out v) || !int.TryParse(v, out ms)) return;
+            ms = Math.Max(ms, Current);
+            Set(ini, ms);
+            Ini.Write(ini, Key, ms.ToString());
+        }
+
+        public static void Set(string ini, int ms)
+        {
+            if (!Ini.Read(ini).ContainsKey(BeforeKey)) Ini.Write(ini, BeforeKey, Current.ToString());
+            if (!SpiSet(SPI_SETMOUSEHOVERTIME, (uint)ms, IntPtr.Zero, SPIF_UPDATEINIFILE)) Log.Write("could not set the preview delay");
+        }
+
+        // Puts back what was there, unless something else has changed it since.
+        public static void Restore(string ini)
+        {
+            try
+            {
+                var d = Ini.Read(ini);
+                string set, before;
+                int ms;
+                if (!d.TryGetValue(BeforeKey, out before) || !int.TryParse(before, out ms)) return;
+                if (d.TryGetValue(Key, out set) && set == Current.ToString())
+                    SpiSet(SPI_SETMOUSEHOVERTIME, (uint)ms, IntPtr.Zero, SPIF_UPDATEINIFILE);
+                Ini.Remove(ini, Key, BeforeKey);
+            }
+            catch (Exception ex) { Log.Write(ex); }
+        }
+    }
+
+    // Defaults that depend on the PC, settled when the drawer first starts. "auto" follows TranslucentTB from then on.
+    static class FirstRun
+    {
+        public static void Apply()
+        {
+            try
+            {
+                string ini = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.ini"), v;
+                if (Ini.Read(ini).TryGetValue("WallpaperBackground", out v) && v.Equals("auto", StringComparison.OrdinalIgnoreCase)
+                    && !TranslucentLook.Installed) Ini.Write(ini, "WallpaperBackground", "false");
+                PreviewDelay.ApplyDefault(ini);
+            }
+            catch (Exception ex) { Log.Write(ex); }
+        }
+    }
+
     static class Ini
     {
         public static Dictionary<string, string> Read(string path)
@@ -387,6 +478,12 @@ namespace TaskbarDrawer
             }
             catch (Exception ex) { Log.Write(ex); }
             return d;
+        }
+
+        public static void Remove(string path, params string[] keys)
+        {
+            File.WriteAllLines(path, File.ReadAllLines(path).Where(l =>
+                !keys.Contains(l.Split('=')[0].Trim(), StringComparer.OrdinalIgnoreCase)).ToArray());
         }
 
         // Replace (or append) "key=value" while keeping comments and layout intact.
@@ -435,10 +532,28 @@ namespace TaskbarDrawer
 
     static class Log
     {
+        static readonly Dictionary<string, int> said = new Dictionary<string, int>();
+
+        // Something that fails every time the cursor is checked would otherwise be written thirty times a second.
+        static bool JustSaid(object o)
+        {
+            string s = Convert.ToString(o);
+            if (s.Length > 200) s = s.Substring(0, 200);
+            lock (said)
+            {
+                int at, now = Environment.TickCount;
+                if (said.TryGetValue(s, out at) && now - at >= 0 && now - at < 60000) return true;
+                if (said.Count > 200) said.Clear();
+                said[s] = now;
+                return false;
+            }
+        }
+
         public static void Write(object o)
         {
             try
             {
+                if (JustSaid(o)) return;
                 string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "TaskbarDrawer.log");
                 var fi = new FileInfo(path);
                 if (fi.Exists && fi.Length > 256 * 1024)
@@ -470,41 +585,83 @@ namespace TaskbarDrawer
     }
 
     // The left button as the hand has it, for when Windows has been told otherwise: see EndNativeDrag.
+    // It listens on a thread of its own: a hook on the drawer's thread would hold up the cursor whenever that's busy.
     static class PhysicalMouse
     {
-        const int WH_MOUSE_LL = 14, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202;
-        const uint MOVE = 0x0001, LEFTUP = 0x0004, VIRTUALDESK = 0x4000, ABSOLUTE = 0x8000;
+        const int WH_MOUSE_LL = 14, WM_MOUSEMOVE = 0x200, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202;
+        const uint MOVE = 0x0001, LEFTUP = 0x0004, VIRTUALDESK = 0x4000, ABSOLUTE = 0x8000, WM_QUIT = 0x12;
         const int SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77, SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79;
         static readonly UIntPtr Ours = (UIntPtr)0x54425244u; // marks our own injected events
 
         delegate IntPtr Proc(int code, IntPtr w, IntPtr l);
         static readonly Proc proc = Hook; // kept alive for the unmanaged side
         static IntPtr hook;
+        static Thread thread;
+        static uint threadId;
+        static TaskbarPress press;
+        static volatile bool taken;       // the press is ours: Windows has been told the button is up
+        static volatile bool holding;     // the cursor is being held at the press's start
+        static int handX, handY;          // where the hand has got to meanwhile
         public static volatile bool LeftHeld;
         public static long LastEvent;
+        public static Action<TaskbarPress> Took;
 
         [StructLayout(LayoutKind.Sequential)]
         struct MSLLHOOKSTRUCT { public Native.POINT pt; public uint mouseData, flags, time; public UIntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct MSG { public IntPtr hwnd; public uint message; public IntPtr w, l; public uint time; public Native.POINT pt; }
 
         [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, Proc p, IntPtr module, uint thread);
         [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint min, uint max);
+        [DllImport("user32.dll")] static extern bool PostThreadMessage(uint id, uint msg, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
         [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
         [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, int data, UIntPtr extra);
+        [DllImport("magnification.dll")] static extern bool MagInitialize();
+        [DllImport("magnification.dll")] static extern bool MagShowSystemCursor(bool show);
 
-        public static bool Start()
+        // Follow a press on a taskbar app until Stop.
+        public static bool Start(TaskbarPress d)
         {
-            if (hook == IntPtr.Zero) hook = SetWindowsHookEx(WH_MOUSE_LL, proc, GetModuleHandle(null), 0);
-            LeftHeld = hook != IntPtr.Zero;
+            Stop();
+            press = d;
+            taken = holding = false;
+            LeftHeld = true;
             LastEvent = Environment.TickCount;
-            return LeftHeld;
+            var ready = new ManualResetEvent(false);
+            bool ok = false;
+            thread = new Thread(() =>
+            {
+                threadId = GetCurrentThreadId();
+                hook = SetWindowsHookEx(WH_MOUSE_LL, proc, GetModuleHandle(null), 0);
+                ok = hook != IntPtr.Zero;
+                ready.Set();
+                if (!ok) return;
+                MSG m;
+                while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+                UnhookWindowsHookEx(hook);
+                hook = IntPtr.Zero;
+            }) { IsBackground = true, Priority = ThreadPriority.Highest, Name = "mouse" };
+            thread.Start();
+            ready.WaitOne(500);
+            if (!ok) LeftHeld = false;
+            return ok;
         }
 
         public static void Stop()
         {
-            if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook);
-            hook = IntPtr.Zero;
+            var t = thread;
+            if (t != null)
+                for (int i = 0; i < 20 && t.IsAlive; i++)
+                {
+                    PostThreadMessage(threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+                    t.Join(10);
+                }
+            thread = null;
+            press = null;
             LeftHeld = false;
         }
 
@@ -520,22 +677,83 @@ namespace TaskbarDrawer
                     if (msg == WM_LBUTTONUP && LeftHeld)
                     {
                         LeftHeld = false;
-                        return (IntPtr)1; // Windows has already seen a release; a second would land on what's underneath
+                        if (taken) return (IntPtr)1; // Windows has already seen a release; a second would land on what's underneath
                     }
-                    if (msg == WM_LBUTTONDOWN) LeftHeld = false; // we can't have missed the release by more than this
+                    else if (msg == WM_LBUTTONDOWN) LeftHeld = false; // we can't have missed the release by more than this
+                    else if (msg == WM_MOUSEMOVE && holding)
+                    {
+                        Native.POINT at;
+                        if (Native.GetCursorPos(out at)) { handX += info.pt.X - at.X; handY += info.pt.Y - at.Y; }
+                        return (IntPtr)1;
+                    }
+                    else if (msg == WM_MOUSEMOVE && LeftHeld && !taken)
+                    {
+                        var d = press;
+                        if (d != null && d.Crossed(info.pt))
+                        {
+                            Take(d, info.pt);
+                            var took = Took;
+                            if (took != null) took(d);
+                        }
+                    }
                 }
             }
             return CallNextHookEx(hook, code, w, l);
         }
 
-        public static void MoveTo(int x, int y)
+        // Where the hand is, even while the cursor is being held somewhere else.
+        public static Native.POINT Hand
+        {
+            get { return new Native.POINT { X = handX, Y = handY }; }
+        }
+
+        // The press becomes the drawer's. The taskbar is dragging the same button, and puts it down wherever the cursor
+        // is along the bar when it's told the press ended. Still over its own place, that's all it takes. Further along,
+        // the cursor has to go back there first: the hand's movement meanwhile is kept aside, so it neither puts the
+        // button down somewhere else nor makes the cursor jump afterwards.
+        public static void Take(TaskbarPress d, Native.POINT cursor)
+        {
+            if (taken) return;
+            taken = true;
+            d.LastCursor = cursor;
+            bool near = Math.Abs(cursor.X - d.Start.X) <= d.Slack;
+            handX = cursor.X; handY = cursor.Y;
+            if (!near) { d.Returning = true; holding = true; }
+            d.NativeEnded = true;
+            Trace.Write("ending native drag: " + (near ? "in place" : "from home") + ", start " + d.Start.X + "," + d.Start.Y + " cursor " + cursor.X + "," + cursor.Y);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (near) { LeftUp(); return; }
+                bool hidden = false;
+                try
+                {
+                    try { hidden = MagInitialize() && MagShowSystemCursor(false); } catch (Exception) { }
+                    MoveTo(d.Start.X, d.Start.Y);
+                    Thread.Sleep(16);
+                    MoveTo(d.Start.X, d.Start.Y + 1);
+                    Thread.Sleep(70); // the other buttons need a few frames to make way
+                    LeftUp();
+                    Thread.Sleep(16);
+                    MoveTo(handX, handY);
+                }
+                catch (Exception ex) { Log.Write(ex); }
+                finally
+                {
+                    holding = false;
+                    if (hidden) MagShowSystemCursor(true);
+                    d.Returning = false;
+                }
+            });
+        }
+
+        static void MoveTo(int x, int y)
         {
             int vl = GetSystemMetrics(SM_XVIRTUALSCREEN), vt = GetSystemMetrics(SM_YVIRTUALSCREEN);
             int vw = Math.Max(2, GetSystemMetrics(SM_CXVIRTUALSCREEN)), vh = Math.Max(2, GetSystemMetrics(SM_CYVIRTUALSCREEN));
-            mouse_event(ABSOLUTE | VIRTUALDESK | MOVE, (int)((x - vl) * 65535L / (vw - 1)), (int)((y - vt) * 65535L / (vh - 1)), 0, Ours);
+            mouse_event(ABSOLUTE | VIRTUALDESK | MOVE, (int)(((x - vl) * 65536L + 32768) / vw), (int)(((y - vt) * 65536L + 32768) / vh), 0, Ours);
         }
 
-        public static void LeftUp() { mouse_event(LEFTUP, 0, 0, 0, Ours); }
+        static void LeftUp() { mouse_event(LEFTUP, 0, 0, 0, Ours); }
     }
 
     // Takes right-clicks the handler claims before the window under the cursor sees them.
@@ -913,14 +1131,45 @@ namespace TaskbarDrawer
                 CreateShortcut(lnkPath, running);
                 return lnkPath;
             }
+            SaveLink(pidl, lnkPath);
+            return lnkPath;
+        }
+
+        // A shortcut to an entry in Windows' list of apps, opening it exactly as Start does.
+        public static bool ShortcutToListedApp(string appId, string lnkPath)
+        {
+            IntPtr pidl; uint attrs;
+            if (SHParseDisplayName(@"shell:AppsFolder\" + appId, IntPtr.Zero, out pidl, 0, out attrs) != 0 || pidl == IntPtr.Zero) return false;
+            SaveLink(pidl, lnkPath);
+            return true;
+        }
+
+        static void SaveLink(IntPtr pidl, string lnkPath)
+        {
             var link = (IShellLinkW)new ShellLink();
             try
             {
                 link.SetIDList(pidl);
                 ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(lnkPath, true);
-                return lnkPath;
             }
             finally { Marshal.FinalReleaseComObject(link); ILFree(pidl); }
+        }
+
+        // The apps in Start's "All apps" list, as name and app id. Call from an STA thread; takes a moment.
+        public static List<KeyValuePair<string, string>> ListedApps()
+        {
+            var list = new List<KeyValuePair<string, string>>();
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+            foreach (dynamic item in shell.NameSpace("shell:AppsFolder").Items())
+            {
+                string name = item.Name, id = item.Path;
+                // Start also lists apps' web pages, manuals and uninstallers.
+                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(id) || id.Contains("://")) continue;
+                if (name.StartsWith("Uninstall ", StringComparison.OrdinalIgnoreCase)) continue;
+                if (Regex.IsMatch(id, @"\[^\]*\.(chm|html?|pdf|txt|rtf|url|md)$", RegexOptions.IgnoreCase)) continue;
+                list.Add(new KeyValuePair<string, string>(name, id));
+            }
+            return list.OrderBy(a => a.Key, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
 
         public static void Unpin(string pinnedLnk)
@@ -961,7 +1210,7 @@ namespace TaskbarDrawer
                 {
                     SetDragImage((ComDataObject)data, icon, iconPx);
                     int effect;
-                    SHDoDragDrop(hwnd, data, IntPtr.Zero, DROPEFFECT_COPY | DROPEFFECT_LINK, out effect);
+                    SHDoDragDrop(hwnd, data, new PlainDrag(), DROPEFFECT_COPY | DROPEFFECT_LINK, out effect);
                     return effect;
                 }
                 finally { Marshal.ReleaseComObject(data); }
@@ -1031,6 +1280,63 @@ namespace TaskbarDrawer
             }
         }
 
+        // Dragging an icon shows the ordinary arrow: Windows' own drag adds a shortcut arrow or a plus sign to it.
+        [ComImport, Guid("00000121-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IDropSource
+        {
+            [PreserveSig] int QueryContinueDrag(bool escape, uint keys);
+            [PreserveSig] int GiveFeedback(uint effect);
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr module, IntPtr id);
+        [DllImport("user32.dll")] static extern IntPtr SetCursor(IntPtr cursor);
+
+        [ComVisible(true)]
+        sealed class PlainDrag : IDropSource
+        {
+            const int MK_LBUTTON = 1, DRAGDROP_S_DROP = 0x40100, DRAGDROP_S_CANCEL = 0x40101, IDC_ARROW = 32512;
+            public int QueryContinueDrag(bool escape, uint keys)
+            {
+                return escape ? DRAGDROP_S_CANCEL : (keys & MK_LBUTTON) == 0 ? DRAGDROP_S_DROP : 0;
+            }
+            public int GiveFeedback(uint effect) { SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW)); return 0; }
+        }
+
+        // The same for things dragged in from elsewhere: asks their drag not to show its shortcut arrow over the drawer.
+        public static void PlainDropImage(object wpfData)
+        {
+            var data = wpfData as ComDataObject;
+            if (data == null) return;
+            IntPtr mem = IntPtr.Zero;
+            try
+            {
+                const int Size = 4 + 2 * 260 * 2, DROPIMAGE_NOIMAGE = 8;
+                const uint GHND = 0x42;
+                mem = GlobalAlloc(GHND, (UIntPtr)Size);
+                if (mem == IntPtr.Zero) return;
+                IntPtr p = GlobalLock(mem);
+                Marshal.WriteInt32(p, DROPIMAGE_NOIMAGE);
+                GlobalUnlock(mem);
+                var f = new System.Runtime.InteropServices.ComTypes.FORMATETC
+                {
+                    cfFormat = unchecked((short)RegisterClipboardFormat("DropDescription")), lindex = -1,
+                    dwAspect = System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT,
+                    tymed = System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL,
+                };
+                var m = new System.Runtime.InteropServices.ComTypes.STGMEDIUM { tymed = f.tymed, unionmember = mem };
+                data.SetData(ref f, ref m, true);
+                mem = IntPtr.Zero; // the data object owns it now
+            }
+            catch (Exception) { } // not every source takes it
+            finally { if (mem != IntPtr.Zero) GlobalFree(mem); }
+        }
+
+        [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
+        [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
+        [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
+        [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+
         const int DROPEFFECT_COPY = 1, DROPEFFECT_LINK = 4;
         static readonly Guid CLSID_DragDropHelper = new Guid("4657278A-411B-11D2-839A-00C04FD918D0");
 
@@ -1090,7 +1396,8 @@ namespace TaskbarDrawer
         static extern int SHCreateDataObject(IntPtr pidlFolder, uint cidl, IntPtr[] apidl, IntPtr inner, ref Guid riid,
             [MarshalAs(UnmanagedType.Interface)] out object ppv);
         [DllImport("shell32.dll")]
-        static extern int SHDoDragDrop(IntPtr hwnd, [MarshalAs(UnmanagedType.Interface)] object data, IntPtr dropSource, int effect, out int resultEffect);
+        static extern int SHDoDragDrop(IntPtr hwnd, [MarshalAs(UnmanagedType.Interface)] object data,
+            [MarshalAs(UnmanagedType.Interface)] IDropSource dropSource, int effect, out int resultEffect);
         [DllImport("shell32.dll")]
         static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
     }
@@ -1104,8 +1411,34 @@ namespace TaskbarDrawer
         public volatile bool Resolved;
         public bool Active;
         public volatile bool Returning;     // the cursor is briefly away ending the taskbar's own drag
-        public bool NativeEnded;            // Windows thinks the button is up: the hook has the real state
+        public volatile bool NativeEnded;   // Windows thinks the button is up: the hook has the real state
         public Native.POINT LastCursor;
+        public volatile int Slack = 16;     // how far along the bar the button can be dragged and still be in its own place
+        int edge, margin;                   // the taskbar's edge on the drawer's side, in pixels
+        bool top;
+
+        // Call first: the rest is asked from the mouse hook, which has no time to spare.
+        public void Measure()
+        {
+            Native.RECT tr;
+            if (!Native.GetWindowRect(Taskbar, out tr)) return;
+            IntPtr mon = Native.MonitorFromWindow(Taskbar, Native.MONITOR_DEFAULTTONEAREST);
+            var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+            if (!Native.GetMonitorInfo(mon, ref mi)) return;
+            top = (tr.Top - mi.rcMonitor.Top) < (mi.rcMonitor.Bottom - tr.Bottom);
+            edge = top ? tr.Bottom : tr.Top;
+            margin = (int)(10 * Native.DpiOfMonitor(mon) / 96.0);
+        }
+
+        // Dragged off the taskbar towards the drawer. Straight up counts at once, before the taskbar has shuffled its
+        // buttons; sideways, which may only be reordering the taskbar, has to get clear of it.
+        public bool Crossed(Native.POINT p)
+        {
+            if (!Resolved || margin == 0 || (AppId == null && string.IsNullOrEmpty(CleanName))) return false;
+            int past = top ? p.Y - edge : edge - p.Y;
+            if (past <= margin / 5) return false;
+            return past > margin || Math.Abs(p.Y - Start.Y) > Math.Abs(p.X - Start.X);
+        }
     }
 
     // How TranslucentTB is set to draw the taskbar, read from its own settings file. TranslucentTB can only restyle
@@ -1113,7 +1446,20 @@ namespace TaskbarDrawer
     sealed class TranslucentLook
     {
         public bool ShowsWallpaper = true, Line;
-        public Color Tint = Color.FromArgb(0x8C, 0, 0, 0); // without TranslucentTB: dim enough to keep icons readable
+        static readonly Color WithoutIt = Color.FromArgb(0x8C, 0, 0, 0); // dim enough to keep icons readable
+        public Color Tint = WithoutIt;
+
+        Process process;
+        bool Running()
+        {
+            try
+            {
+                if (process != null && !process.HasExited) return true;
+                process = Process.GetProcessesByName("TranslucentTB").FirstOrDefault();
+                return process != null;
+            }
+            catch (Exception) { return process != null; } // there, but not ours to ask
+        }
 
         string file, read;
 
@@ -1121,33 +1467,52 @@ namespace TaskbarDrawer
         struct PowerStatus { public byte Ac, Battery, Percent, Saver; public int Life, Full; }
         [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out PowerStatus s);
 
-        // True if the look changed. Cheap enough to ask each time the drawer opens.
-        public bool Refresh()
+        public static bool Installed { get { return FindSettings() != null || Process.GetProcessesByName("TranslucentTB").Length > 0; } }
+
+        static string FindSettings()
         {
             try
             {
-                if (file == null)
+                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages");
+                foreach (var d in Directory.GetDirectories(root, "*TranslucentTB*"))
                 {
-                    string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages");
-                    foreach (var d in Directory.GetDirectories(root, "*TranslucentTB*"))
-                    {
-                        string f = Path.Combine(d, "RoamingState", "settings.json");
-                        if (File.Exists(f)) { file = f; break; }
-                    }
-                    string portable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TranslucentTB", "settings.json");
-                    if (file == null && File.Exists(portable)) file = portable;
+                    string f = Path.Combine(d, "RoamingState", "settings.json");
+                    if (File.Exists(f)) return f;
                 }
-                if (file == null) return false;
+            }
+            catch (Exception) { }
+            string portable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TranslucentTB", "settings.json");
+            return File.Exists(portable) ? portable : null;
+        }
+
+        // Light enough to need dark text on it.
+        public bool IsBright { get { return Tint.A >= 128 && Tint.R * 0.3 + Tint.G * 0.59 + Tint.B * 0.11 > 150; } }
+
+        // True if the look changed. Cheap enough to ask each time the drawer opens. With TranslucentTB closed or gone the
+        // drawer looks like itself again; only someone who never had it and turned this on gets it without (follow false).
+        public bool Refresh(bool follow)
+        {
+            try
+            {
+                if (file == null || !File.Exists(file)) file = FindSettings();
+                bool on = Running() || (file == null && !follow);
                 PowerStatus power;
                 bool saver = GetSystemPowerStatus(out power) && power.Saver == 1;
-                string stamp = File.GetLastWriteTimeUtc(file).Ticks + "|" + saver;
+                string stamp = (file == null ? 0 : File.GetLastWriteTimeUtc(file).Ticks) + "|" + saver + "|" + on;
                 if (stamp == read) return false;
                 read = stamp;
+                if (!on || file == null)
+                {
+                    ShowsWallpaper = on;
+                    Tint = WithoutIt;
+                    Line = false;
+                    return true;
+                }
 
                 string json = File.ReadAllText(file);
                 string block = saver ? Block(json, "battery_saver_appearance") : null;
                 if (block == null || Regex.IsMatch(block, "\"enabled\"\\s*:\\s*false")) block = Block(json, "desktop_appearance");
-                if (block == null) return false;
+                if (block == null) { ShowsWallpaper = true; Tint = WithoutIt; return true; }
 
                 string accent = Regex.Match(block, "\"accent\"\\s*:\\s*\"(\\w+)\"").Groups[1].Value;
                 string hex = Regex.Match(block, "\"color\"\\s*:\\s*\"#([0-9a-fA-F]{6,8})\"").Groups[1].Value;
@@ -1345,6 +1710,17 @@ namespace TaskbarDrawer
 
     static class TaskbarProbe
     {
+        // The taskbar's app buttons. Their class name is Windows' own business, so if there are none by that name the
+        // next thing is buttons that carry an app's id.
+        public static List<AutomationElement> Buttons(AutomationElement bar)
+        {
+            var list = bar.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ClassNameProperty, "Taskbar.TaskListButtonAutomationPeer")).Cast<AutomationElement>().ToList();
+            if (list.Count > 0) return list;
+            return bar.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button))
+                .Cast<AutomationElement>().Where(b => (b.Current.AutomationId ?? "").StartsWith("Appid:", StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
         // Hit-testing doesn't reach into the taskbar's XAML island, so look through its app
         // buttons for the one whose bounds contain the press point.
         public static void Resolve(TaskbarPress d)
@@ -1352,9 +1728,7 @@ namespace TaskbarDrawer
             try
             {
                 var bar = AutomationElement.FromHandle(d.Taskbar);
-                var buttons = bar.FindAll(TreeScope.Descendants,
-                    new PropertyCondition(AutomationElement.ClassNameProperty, "Taskbar.TaskListButtonAutomationPeer"));
-                foreach (AutomationElement el in buttons)
+                foreach (AutomationElement el in Buttons(bar))
                 {
                     Rect r = el.Current.BoundingRectangle;
                     if (r.IsEmpty || !r.Contains(new Point(d.Start.X, d.Start.Y))) continue;
@@ -1363,6 +1737,7 @@ namespace TaskbarDrawer
                     if (id.StartsWith("Appid: ", StringComparison.OrdinalIgnoreCase)) id = id.Substring(7);
                     d.AppId = id.Length > 0 ? id : null;
                     d.CleanName = CleanName(d.ButtonName);
+                    d.Slack = (int)(r.Width * 0.4);
                     break;
                 }
             }
@@ -1705,6 +2080,174 @@ namespace TaskbarDrawer
         static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
     }
 
+    // Windows' live picture of another window, drawn over part of one of ours.
+    static class LiveThumbnail
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Props { public uint Flags; public Native.RECT Dest, Source; public byte Opacity; public int Visible, ClientOnly; }
+        [DllImport("dwmapi.dll")] static extern int DwmRegisterThumbnail(IntPtr dest, IntPtr src, out IntPtr id);
+        [DllImport("dwmapi.dll")] static extern int DwmUnregisterThumbnail(IntPtr id);
+        [DllImport("dwmapi.dll")] static extern int DwmUpdateThumbnailProperties(IntPtr id, ref Props p);
+        [DllImport("dwmapi.dll")] static extern int DwmQueryThumbnailSourceSize(IntPtr id, out Native.SIZE size);
+
+        public static IntPtr Of(IntPtr window, IntPtr on)
+        {
+            IntPtr id;
+            return DwmRegisterThumbnail(on, window, out id) == 0 ? id : IntPtr.Zero;
+        }
+
+        public static Size SizeOf(IntPtr id)
+        {
+            Native.SIZE z;
+            return DwmQueryThumbnailSourceSize(id, out z) == 0 && z.cx > 0 && z.cy > 0 ? new Size(z.cx, z.cy) : new Size(16, 10);
+        }
+
+        // As large as fits in the middle of a place, given in pixels of our window.
+        public static void Fit(IntPtr id, Rect place)
+        {
+            Size size = SizeOf(id);
+            double k = Math.Min(1, Math.Min(place.Width / size.Width, place.Height / size.Height));
+            double w = size.Width * k, h = size.Height * k, x = place.X + (place.Width - w) / 2, y = place.Y + (place.Height - h) / 2;
+            var p = new Props { Flags = 1 | 8, Visible = 1 };
+            p.Dest.Left = (int)Math.Round(x); p.Dest.Top = (int)Math.Round(y);
+            p.Dest.Right = (int)Math.Round(x + w); p.Dest.Bottom = (int)Math.Round(y + h);
+            DwmUpdateThumbnailProperties(id, ref p);
+        }
+
+        public static void Drop(IntPtr id) { DwmUnregisterThumbnail(id); }
+    }
+
+    // The drawer's own window preview, which takes the place of Windows' once Windows has closed it: the same windows,
+    // live, in the same spot. See DrawerWindow.KeepPreview.
+    sealed class KeptPreview : Window
+    {
+        const double Inset = 8, TitleHeight = 32, NarrowestItem = 90;
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
+
+        readonly Canvas canvas = new Canvas();
+        readonly List<IntPtr> thumbnails = new List<IntPtr>();
+        readonly Action<IntPtr> open, close;
+        IntPtr h;
+
+        public KeptPreview(Action<IntPtr> open, Action<IntPtr> close)
+        {
+            this.open = open;
+            this.close = close;
+            Title = "TaskbarDrawer preview";
+            WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; // not see-through: live thumbnails don't draw on one that is
+            ShowInTaskbar = false; ShowActivated = false; Topmost = true; Focusable = false;
+            Left = -20000; Top = -20000; Width = 100; Height = 100;
+            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+            UseLayoutRounding = true;
+            Content = canvas;
+            SourceInitialized += (o, e) =>
+            {
+                h = new WindowInteropHelper(this).Handle;
+                int ex = Native.GetWindowLong(h, Native.GWL_EXSTYLE);
+                Native.SetWindowLong(h, Native.GWL_EXSTYLE, ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE);
+                int round = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref round, 4);
+                Native.ExcludeFromPeek(h);
+                HwndSource.FromHwnd(h).AddHook((IntPtr w, int msg, IntPtr a, IntPtr b, ref bool handled) =>
+                {
+                    if (msg != Native.WM_MOUSEACTIVATE) return IntPtr.Zero;
+                    handled = true;
+                    return (IntPtr)Native.MA_NOACTIVATE;
+                });
+            };
+        }
+
+        // r is in screen pixels. It starts out behind Windows' own preview, so there's nothing to see until that closes.
+        public void ShowAt(Native.RECT r, double scale, List<IntPtr> windows, ImageSource icon, Palette p, IntPtr behind)
+        {
+            DropThumbnails();
+            canvas.Children.Clear();
+            Background = p.MenuBackground;
+            Show();
+            for (int i = 0; i < 2; i++) // twice: arriving on another monitor rescales it
+                Native.SetWindowPos(h, behind != IntPtr.Zero ? behind : Native.HWND_TOPMOST, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+
+            double width = (r.Right - r.Left) / scale - 2 * Inset, height = (r.Bottom - r.Top) / scale - 2 * Inset;
+            bool list = width / windows.Count < NarrowestItem; // Windows lists them by name too when there are this many
+            var shapes = new List<double>();
+            foreach (IntPtr w in windows)
+            {
+                IntPtr id = list ? IntPtr.Zero : LiveThumbnail.Of(w, h);
+                if (id != IntPtr.Zero) thumbnails.Add(id);
+                Size size = id != IntPtr.Zero ? LiveThumbnail.SizeOf(id) : new Size(16, 10);
+                shapes.Add(Math.Max(0.6, Math.Min(2, size.Width / size.Height)));
+                if (!list) ids[w] = id;
+            }
+            double x = Inset, y = Inset, total = shapes.Sum(), row = Math.Min(TitleHeight + 4, height / windows.Count);
+            for (int i = 0; i < windows.Count; i++)
+            {
+                double itemWidth = list ? width : width * shapes[i] / total, itemHeight = list ? row : height;
+                Item(windows[i], x, y, itemWidth, itemHeight, list ? row : TitleHeight, icon, p);
+                IntPtr id;
+                if (!list && ids.TryGetValue(windows[i], out id) && id != IntPtr.Zero)
+                    LiveThumbnail.Fit(id, new Rect((x + 4) * scale, (y + TitleHeight) * scale, Math.Max(1, (itemWidth - 8) * scale), Math.Max(1, (itemHeight - TitleHeight - 4) * scale)));
+                if (list) y += row; else x += itemWidth;
+            }
+            ids.Clear();
+        }
+
+        readonly Dictionary<IntPtr, IntPtr> ids = new Dictionary<IntPtr, IntPtr>();
+
+        void Item(IntPtr window, double x, double y, double w, double height, double titleHeight, ImageSource icon, Palette p)
+        {
+            var text = new StringBuilder(300);
+            Native.GetWindowTextW(window, text, text.Capacity);
+
+            var title = new Grid { Height = titleHeight, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, 0, 0, 0) };
+            title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            if (icon != null)
+            {
+                var img = new Image { Source = icon, Width = 16, Height = 16, Margin = new Thickness(0, 0, 8, 0) };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                title.Children.Add(img);
+            }
+            var name = new TextBlock { Text = text.ToString(), FontSize = 12, Foreground = p.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(name, 1);
+            title.Children.Add(name);
+
+            var cross = new Border
+            {
+                Width = titleHeight, Background = Brushes.Transparent, CornerRadius = new CornerRadius(4), Visibility = Visibility.Hidden,
+                Child = new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 10, Foreground = p.Text,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            };
+            cross.MouseEnter += (o, e) => { cross.Background = new SolidColorBrush(Color.FromRgb(0xC4, 0x2B, 0x1C)); ((TextBlock)cross.Child).Foreground = Brushes.White; };
+            cross.MouseLeave += (o, e) => { cross.Background = Brushes.Transparent; ((TextBlock)cross.Child).Foreground = p.Text; };
+            cross.MouseLeftButtonUp += (o, e) => { e.Handled = true; close(window); };
+            Grid.SetColumn(cross, 2);
+            title.Children.Add(cross);
+
+            var fill = new SolidColorBrush(p.Clear);
+            var item = new Border { Width = Math.Max(1, w), Height = Math.Max(1, height), CornerRadius = new CornerRadius(4), Background = fill, Child = title };
+            item.MouseEnter += (o, e) => { fill.Color = p.Hover; cross.Visibility = Visibility.Visible; };
+            item.MouseLeave += (o, e) => { fill.Color = p.Clear; cross.Visibility = Visibility.Hidden; };
+            item.MouseLeftButtonUp += (o, e) => open(window);
+            item.MouseDown += (o, e) => { if (e.ChangedButton == MouseButton.Middle) { e.Handled = true; close(window); } };
+            Canvas.SetLeft(item, x);
+            Canvas.SetTop(item, y);
+            canvas.Children.Add(item);
+        }
+
+        void DropThumbnails()
+        {
+            foreach (IntPtr id in thumbnails) LiveThumbnail.Drop(id);
+            thumbnails.Clear();
+        }
+
+        public void PutAway()
+        {
+            DropThumbnails();
+            Hide();
+        }
+    }
+
     // Icon that follows the cursor while an app is dragged up out of the taskbar.
     sealed class Ghost : Window
     {
@@ -1989,10 +2532,13 @@ namespace TaskbarDrawer
         const int IdlePollMs = 100;  // closed, with the cursor off the taskbar: only waiting for it to arrive
         const double Pad = 18;        // room around the panel for its shadow, in DIPs
         const double DragStartDip = 6; // movement before a press becomes a drag
+        const int WelcomeMs = 10000;
+        const int MinIcons = 3;        // never narrower than this many icons, so an almost empty drawer has room to drop more into
         const double CardInset = 5;    // card padding + border around the icons
 
         Settings S;
         Palette P;
+        Palette C; // for what's on the cards: see Rebuild
         IntPtr hwnd;
         readonly Border panel;
         readonly WrapPanel wrap;
@@ -2001,7 +2547,8 @@ namespace TaskbarDrawer
         readonly Canvas cards;
         readonly Border leftCard, rightCard;
         readonly System.Windows.Shapes.Rectangle marker;
-        readonly TextBlock emptyText;
+        readonly TextBlock emptyText, dropHint;
+        readonly Canvas emptySpots;
         readonly TranslateTransform slide = new TranslateTransform();
         readonly DropShadowEffect shadow;
         readonly DispatcherTimer poll, reloadTimer;
@@ -2053,6 +2600,8 @@ namespace TaskbarDrawer
                 FontSize = 12,
                 Visibility = Visibility.Collapsed,
             };
+            emptySpots = new Canvas { IsHitTestVisible = false, Margin = new Thickness(CardInset) };
+            dropHint = new TextBlock { Text = "Drag apps here", FontSize = 12, Padding = new Thickness(8, 0, 10, 0) };
             marker = new System.Windows.Shapes.Rectangle { Width = 3, RadiusX = 1.5, RadiusY = 1.5, Opacity = 0, IsHitTestVisible = false };
             overlay = new Canvas { IsHitTestVisible = false };
             overlay.Children.Add(marker);
@@ -2065,6 +2614,7 @@ namespace TaskbarDrawer
             cards.Children.Add(rightCard);
             content = new Grid();
             content.Children.Add(cards);
+            content.Children.Add(emptySpots);
             content.Children.Add(wrap);
             content.Children.Add(emptyText);
             content.Children.Add(overlay);
@@ -2102,6 +2652,8 @@ namespace TaskbarDrawer
                 Native.ExcludeFromPeek(hwnd); // stay visible while a preview thumbnail peeks at a window
                 HwndSource.FromHwnd(hwnd).AddHook(WndProc);
             };
+
+            PhysicalMouse.Took = d => Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() => { if (tbPress == d && !d.Active) BeginTaskbarDrag(d); }));
 
             poll = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(PollMs) };
             poll.Tick += (o, e) => { try { Tick(); } catch (Exception ex) { Log.Write(ex); } };
@@ -2164,6 +2716,15 @@ namespace TaskbarDrawer
             }
         }
 
+        // Just installed: open by itself for a while, so running it visibly does something and shows where the drawer is.
+        public void Welcome()
+        {
+            IntPtr tb = Native.FindWindow("Shell_TrayWnd", null);
+            if (tb == IntPtr.Zero) return;
+            ShowOn(tb);
+            lastInside = clock.ElapsedMilliseconds + WelcomeMs;
+        }
+
         IntPtr WndProc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
             if (msg == Native.WM_MOUSEACTIVATE) { handled = true; return (IntPtr)Native.MA_NOACTIVATE; }
@@ -2172,6 +2733,7 @@ namespace TaskbarDrawer
         }
 
         // Icons are rendered for the drawer's current monitor, one source pixel per device pixel.
+        long lookAt;
         double iconScale = 1;
         int IconPx { get { return (int)Math.Round(S.IconSize * iconScale); } }
 
@@ -2186,6 +2748,11 @@ namespace TaskbarDrawer
         void Tick()
         {
             long now = clock.ElapsedMilliseconds;
+            if (shown && S.WallpaperBackground && now - lookAt > 1000)
+            {
+                lookAt = now;
+                if (look.Refresh(S.WallpaperAuto) && !menuOpen && pressTile == null && dragItem == null) Relayout(null);
+            }
             if (shown && WallpaperOn) SyncWallpaper(); // anything putting the drawer back on top leaves these behind
             if (now < previewUntil) return;
 
@@ -2194,7 +2761,7 @@ namespace TaskbarDrawer
 
             IntPtr at = Native.WindowFromPoint(p);
             IntPtr rootWnd = at == IntPtr.Zero ? IntPtr.Zero : Native.GetAncestor(at, Native.GA_ROOT);
-            bool overTaskbar = rootWnd != IntPtr.Zero && IsTaskbar(rootWnd);
+            bool overTaskbar = rootWnd != IntPtr.Zero && IsTaskbar(rootWnd) && !IsVertical(rootWnd);
             bool overDrawer = shown && (rootWnd == hwnd || hot.Contains(p));
             if (overTaskbar)
             {
@@ -2238,8 +2805,7 @@ namespace TaskbarDrawer
                     PhysicalMouse.Stop();
                     if (d.Active) { EndTaskbarDrag(d, p); return; }
                 }
-                else if (!d.Active && d.Resolved && (d.AppId != null || !string.IsNullOrEmpty(d.CleanName)) && PastTaskbarEdge(d, p))
-                    BeginTaskbarDrag(d);
+                else if (!d.Active && d.Crossed(p)) BeginTaskbarDrag(d); // already that far when its name was found
                 if (tbPress != null && tbPress.Active) return;
             }
 
@@ -2266,7 +2832,9 @@ namespace TaskbarDrawer
                 if (S.DragFromTaskbar && !paused && Native.Down(Native.VK_LBUTTON) && dragItem == null)
                 {
                     var d = new TaskbarPress { Start = p, Taskbar = rootWnd };
+                    d.Measure();
                     tbPress = d;
+                    if (!PhysicalMouse.Start(d)) Log.Write("no mouse hook: the taskbar's own drag will keep running");
                     ThreadPool.QueueUserWorkItem(_ => TaskbarProbe.Resolve(d));
                 }
             }
@@ -2296,6 +2864,7 @@ namespace TaskbarDrawer
                 if (st != lastTrace) { lastTrace = st; Trace.Write(st + " @" + p.X + "," + p.Y); }
             }
             UpdatePreview(p, overTaskbar ? rootWnd : IntPtr.Zero, now);
+            KeepPreview(p, overTaskbar, overDrawer && !overTaskbar, now);
             if (previewOn && previewZone.Contains(p)) { overDrawer = true; lastInside = now; }
             if (previewHeld) lastInside = now;
 
@@ -2391,6 +2960,13 @@ namespace TaskbarDrawer
             if (chosen) { suppressed = true; HidePanel(false, "chose from taskbar menu"); }
         }
 
+        // Along the side of the screen there's nowhere for a row of icons to go.
+        static bool IsVertical(IntPtr taskbar)
+        {
+            Native.RECT r;
+            return Native.GetWindowRect(taskbar, out r) && r.Bottom - r.Top > r.Right - r.Left;
+        }
+
         static bool IsTaskbar(IntPtr h)
         {
             string c = Native.ClassOf(h);
@@ -2412,10 +2988,26 @@ namespace TaskbarDrawer
 
         // -------------------------------------------------------------- show / hide
 
+        // Sizes are at 100% and Windows' scaling is on top of them, so the same one looks the same on any screen that's
+        // scaled as Windows recommends. What's left to allow for is how much room that leaves: a small laptop at a high
+        // scaling has little, a 4K monitor at 100% has plenty. And smaller taskbar icons want smaller ones here.
+        static int IconSizeFor(double screenHeight)
+        {
+            try
+            {
+                object v = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "IconSizePreference", null);
+                if (v is int && (int)v == 0) return 20; // always small
+            }
+            catch (Exception) { }
+            return screenHeight < 800 ? 24 : screenHeight < 1800 ? 28 : 32;
+        }
+
+        public int IconSizeNow { get { return S.IconSize; } }
+
         void ShowOn(IntPtr taskbar)
         {
             Native.RECT tr;
-            if (!Native.GetWindowRect(taskbar, out tr)) return;
+            if (IsVertical(taskbar) || !Native.GetWindowRect(taskbar, out tr)) return;
             IntPtr mon = Native.MonitorFromWindow(taskbar, Native.MONITOR_DEFAULTTONEAREST);
             var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
             if (!Native.GetMonitorInfo(mon, ref mi)) return;
@@ -2426,7 +3018,12 @@ namespace TaskbarDrawer
             if (light != lightTheme) { lightTheme = light; dirty = true; }
             if (scale != iconScale) { iconScale = scale; dirty = true; }
             atTop = (tr.Top - m.Top) < (m.Bottom - tr.Bottom);
-            if (S.WallpaperBackground && look.Refresh()) dirty = true;
+            if (S.WallpaperBackground && look.Refresh(S.WallpaperAuto)) dirty = true;
+            if (S.IconSizeAuto)
+            {
+                int size = IconSizeFor((m.Bottom - m.Top) / scale);
+                if (size != S.IconSize) { S.IconSize = size; dirty = true; }
+            }
             if (dirty) Rebuild();
 
             alignment = ResolveAlignment();
@@ -2435,6 +3032,7 @@ namespace TaskbarDrawer
             // Measure in DIPs, convert to the target monitor's pixels.
             double monWidthDip = (m.Right - m.Left) / scale;
             wrap.MaxWidth = Math.Max(120, monWidthDip - 2 * Pad - 48);
+            wrap.MinWidth = Math.Min(wrap.MaxWidth, MinIcons * TileWidth + DropHintWidth());
             panel.Margin = atTop ? new Thickness(Pad, S.Gap, Pad, Pad) : new Thickness(Pad, Pad, Pad, S.Gap);
             panel.HorizontalAlignment = alignment == "left" ? HorizontalAlignment.Left
                 : alignment == "right" ? HorizontalAlignment.Right : HorizontalAlignment.Center;
@@ -2460,6 +3058,7 @@ namespace TaskbarDrawer
             hot.Left = x + (int)(off.X * sc) - 8;
             hot.Right = x + (int)((off.X + panel.ActualWidth) * sc) + 8;
             winX = x;
+            ShowEmptySpots();
             ApplyCards();
             hot.Top = y + (int)(off.Y * sc) - 8;
             hot.Bottom = y + (int)((off.Y + panel.ActualHeight) * sc) + 8;
@@ -2532,6 +3131,7 @@ namespace TaskbarDrawer
             HideMarker();
             previewOn = false;
             sensedReal = false; hostUp = false;
+            EndKeeping();
             int gen = ++animGen;
             if (instant || S.AnimationMs == 0)
             {
@@ -2611,9 +3211,7 @@ namespace TaskbarDrawer
                 var list = new List<TbButton>();
                 try
                 {
-                    var found = AutomationElement.FromHandle(taskbar).FindAll(TreeScope.Descendants,
-                        new PropertyCondition(AutomationElement.ClassNameProperty, "Taskbar.TaskListButtonAutomationPeer"));
-                    foreach (AutomationElement el in found)
+                    foreach (AutomationElement el in TaskbarProbe.Buttons(AutomationElement.FromHandle(taskbar)))
                     {
                         Rect r = el.Current.BoundingRectangle;
                         if (r.IsEmpty) continue;
@@ -2639,7 +3237,7 @@ namespace TaskbarDrawer
         bool hostUp, sensedReal;
         long hostSince, pressedAt = -10000;
         Native.RECT hostFirst;
-        int sensedL, sensedR, sensedFar;
+        int sensedL, sensedR, sensedFar, sensedNear;
 
         void SetPollRate(bool previewUp)
         {
@@ -2672,7 +3270,7 @@ namespace TaskbarDrawer
             if (!up)
             {
                 hostUp = false;
-                if (sensedReal) { sensedReal = false; ClosePreview("host hidden"); }
+                if (sensedReal) { sensedReal = false; if (!keeping) ClosePreview("host hidden"); }
                 return;
             }
             if (!hostUp) { hostUp = true; hostSince = now; hostFirst = card; }
@@ -2684,9 +3282,99 @@ namespace TaskbarDrawer
             if (R <= L) return;
             sensedReal = true; sensedL = L; sensedR = R;
             sensedFar = atTop ? card.Bottom - margin : card.Top + margin;
+            sensedNear = atTop ? card.Top : card.Bottom;
 
             if (!shown || menuOpen || ghost != null) return;
             OpenSplit(L, R, sensedFar, false);
+        }
+
+        // Windows closes a preview soon after the cursor leaves its app, and nothing can tell it not to. On the way into
+        // the drawer that would close the gap under the cursor and move everything. So the drawer counts as more of the
+        // same place: while the cursor is in it, a preview of the drawer's own takes over, live and in the same spot.
+        const double PreviewGapDip = 13; // Windows leaves this between its previews and the taskbar
+        bool keeping;
+        KeptPreview kept;
+        List<IntPtr> keptWindows = new List<IntPtr>();
+        Rect notKept = Rect.Empty;       // a preview with no windows to show: don't keep asking
+        TbButton previewButton;          // the app the preview belongs to
+
+        void KeepPreview(Native.POINT p, bool overTaskbar, bool inDrawer, long now)
+        {
+            bool onPreview = previewZone.Contains(p);
+            if (keeping)
+            {
+                bool onApp = overTaskbar && previewButton != null && previewButton.R.Contains(new Point(p.X, p.Y));
+                if (sensedReal && (onPreview || onApp)) EndKeeping(); // the real one is there, and the cursor is back on it
+                else if (!onPreview && !onApp && !inDrawer && !menuOpen && pressTile == null && dragItem == null)
+                {
+                    EndKeeping();
+                    if (!sensedReal) ClosePreview("left the drawer");
+                }
+                return;
+            }
+            if (!shown || !previewOn || !sensedReal || previewHeld || ghost != null) return;
+            if (overTaskbar) { previewButton = PreviewedApp(p) ?? previewButton; return; }
+            if (!inDrawer || onPreview || previewButton == null || notKept == previewKey) return;
+
+            keptWindows = AppWindows.HandlesFor(previewButton.AppId).OrderBy(h => h.ToInt64()).ToList();
+            if (keptWindows.Count == 0) { notKept = previewKey; return; }
+            notKept = Rect.Empty;
+            keeping = true;
+            ShowKept(Native.PreviewHost(currentTaskbar));
+            Trace.Write("PREVIEW kept, windows=" + keptWindows.Count);
+        }
+
+        // Previews are centered over their app, unless that would take them off the screen. While the cursor is already
+        // on the next app along, the one before's preview can still be up.
+        TbButton PreviewedApp(Native.POINT p)
+        {
+            var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+            double room = 20 * Native.DpiOfWindow(hwnd) / 96.0, middle = (sensedL + sensedR) / 2.0;
+            bool centered = Native.GetMonitorInfo(Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST), ref mi)
+                && sensedL - mi.rcMonitor.Left > room && mi.rcMonitor.Right - sensedR > room;
+            if (!centered) return buttons.FirstOrDefault(b => b.R.Contains(new Point(p.X, p.Y)));
+            return buttons.FirstOrDefault(b => Math.Abs(b.R.X + b.R.Width / 2 - middle) < b.R.Width / 2);
+        }
+
+        void ShowKept(IntPtr behind)
+        {
+            try
+            {
+                double sc = Native.DpiOfWindow(hwnd) / 96.0;
+                int gap = (int)Math.Round(PreviewGapDip * sc);
+                var r = new Native.RECT { Left = sensedL, Right = sensedR };
+                r.Top = atTop ? sensedNear + gap : sensedFar;
+                r.Bottom = atTop ? sensedFar : sensedNear - gap;
+                int px = (int)Math.Round(16 * sc);
+                ImageSource icon = ShellIcon.Cached(@"shell:AppsFolder\" + previewButton.AppId, px)
+                    ?? ShellIcon.Cached(AppWindows.ProcessPathOf(keptWindows[0]) ?? "", px);
+                if (kept == null) kept = new KeptPreview(OpenKept, CloseKept);
+                kept.ShowAt(r, sc, keptWindows, icon, P, behind);
+            }
+            catch (Exception ex) { Log.Write("preview: " + ex); EndKeeping(); }
+        }
+
+        void EndKeeping()
+        {
+            if (!keeping) return;
+            keeping = false;
+            if (kept != null) kept.PutAway();
+            Trace.Write("PREVIEW let go");
+        }
+
+        void OpenKept(IntPtr window)
+        {
+            Native.BringForward(window);
+            HidePanel(false, "opened from preview");
+        }
+
+        void CloseKept(IntPtr window)
+        {
+            AppWindows.Close(new[] { window });
+            keptWindows.Remove(window);
+            if (keptWindows.Count > 0) { ShowKept(IntPtr.Zero); return; }
+            EndKeeping();
+            if (!sensedReal) ClosePreview("closed its last window");
         }
 
         // Called when a click on the taskbar dismisses Windows' preview.
@@ -2694,6 +3382,7 @@ namespace TaskbarDrawer
         {
             pressedAt = clock.ElapsedMilliseconds;
             hostUp = sensedReal = false;
+            EndKeeping();
             ClosePreview("press");
         }
 
@@ -2719,15 +3408,16 @@ namespace TaskbarDrawer
             double gr = content.PointFromScreen(new Point(right, 0)).X + pad;
             double mid = (gl + gr) / 2;
             int n = slots.Count, k = 0;
+            double end = slots[n - 1].Right + SpareWidth(slots);
             while (k < n && CardInset + slots[k].Left + slots[k].Width / 2 < mid) k++;
 
-            Func<int, double> pushLeft = i => i > 0 ? Math.Max(0, CardInset + slots[i - 1].Right + CardInset - gl) : 0;
+            Func<int, double> pushLeft = i => i > 0 ? Math.Max(0, CardInset + (i == n ? end : slots[i - 1].Right) + CardInset - gl) : 0;
             Func<int, double> pushRight = i => i < n ? Math.Max(0, gr - slots[i].Left) : 0;
             var mon = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
             if (Native.GetMonitorInfo(Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST), ref mon))
             {
                 double roomL = slots[0].Left - content.PointFromScreen(new Point(mon.rcMonitor.Left, 0)).X;
-                double roomR = content.PointFromScreen(new Point(mon.rcMonitor.Right, 0)).X - (2 * CardInset + slots[n - 1].Right);
+                double roomR = content.PointFromScreen(new Point(mon.rcMonitor.Right, 0)).X - (2 * CardInset + end);
                 Func<int, bool> fits = i => pushLeft(i) <= roomL && pushRight(i) <= roomR;
                 for (int d = 0; !fits(k) && d <= n; d++)
                 {
@@ -2831,11 +3521,14 @@ namespace TaskbarDrawer
                 return;
             }
             double lMin = double.MaxValue, lMax = double.MinValue, rMin = double.MaxValue, rMax = double.MinValue;
-            foreach (var t in tiles)
+            double spare = SpareWidth(tiles.Select(t => LayoutInformation.GetLayoutSlot(t.Visual)));
+            for (int i = 0; i < tiles.Count; i++)
             {
+                var t = tiles[i];
                 Rect slot = LayoutInformation.GetLayoutSlot(t.Visual);
                 double dx = t.Split.X;
                 double a = CardInset + slot.Left + dx, b = CardInset + slot.Right + dx;
+                if (i == tiles.Count - 1 && spare > 0.5) b += spare; // the empty room goes with the last icon
                 if (dx < -0.01) { lMin = Math.Min(lMin, a); lMax = Math.Max(lMax, b); }
                 else if (dx > 0.01) { rMin = Math.Min(rMin, a); rMax = Math.Max(rMax, b); }
                 else { lMin = Math.Min(lMin, a); lMax = Math.Max(lMax, b); rMin = Math.Min(rMin, a); rMax = Math.Max(rMax, b); }
@@ -2972,14 +3665,17 @@ namespace TaskbarDrawer
             Trace.Write("REBUILD scale=" + iconScale);
             dirty = false;
             P = Palette.For(lightTheme);
+            // With the wallpaper showing through, Windows' light or dark mode says nothing about what's behind the icons
+            // and names. TranslucentTB's color does.
+            C = WallpaperOn ? Palette.For(look.IsBright) : P;
             leftCard.Background = rightCard.Background = WallpaperOn ? WallpaperCardFill : P.Background;
             leftCard.BorderBrush = rightCard.BorderBrush = WallpaperOn ? Brushes.Transparent : P.Border;
             panel.Effect = WallpaperOn ? null : shadow;
             SyncWallpaper();
             ResetSplit();
             shadow.Opacity = P.ShadowOpacity;
-            emptyText.Foreground = P.Text;
-            marker.Fill = P.Accent;
+            emptyText.Foreground = C.Text;
+            marker.Fill = C.Accent;
             marker.Height = S.IconSize;
 
             items = ItemSource.Enumerate(S);
@@ -3038,6 +3734,63 @@ namespace TaskbarDrawer
             }
         }
 
+        // How wide one icon's tile is, with its padding and margin; with names shown, the widest it gets.
+        double TileWidth
+        {
+            get { return S.ShowLabels ? LabelWidth + 2 * 8 + 4 : S.IconSize + 2 * Math.Round(S.IconSize / 3.0) + 4; }
+        }
+
+        double LabelWidth { get { return Math.Max(64, S.IconSize + 28); } }
+
+        // Empty room after the last icon, when there are too few icons to fill the drawer's minimum width.
+        double SpareWidth(IEnumerable<Rect> slots)
+        {
+            return Math.Max(0, wrap.ActualWidth - slots.Max(r => r.Right));
+        }
+
+        // Until the first app is added (only the icons that came with TaskbarDrawer are there), the empty spots say what they're for.
+        double DropHintWidth()
+        {
+            if (items.Count == 0 || items.Count >= MinIcons || !items.All(CameWithIt)) return 0;
+            dropHint.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return dropHint.DesiredSize.Width;
+        }
+
+        static bool CameWithIt(DrawerItem i)
+        {
+            if (i.IsAppGroup) return false; // a group someone made
+            string target = ShellOps.ShortcutTarget(i.Path) ?? "";
+            return string.Equals(target, System.Reflection.Assembly.GetExecutingAssembly().Location, StringComparison.OrdinalIgnoreCase)
+                || target.EndsWith(@"\AppGroup.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Faint outlines in the room an almost empty drawer has left, where dropped apps will go.
+        void ShowEmptySpots()
+        {
+            emptySpots.Children.Clear();
+            var last = Tiles().LastOrDefault();
+            int spots = MinIcons - wrap.Children.Count;
+            if (last == null || spots <= 0) return;
+            emptySpots.RenderTransform = last.Split; // when the drawer parts, the empty room goes with the last icon
+            Rect slot = LayoutInformation.GetLayoutSlot(last.Visual);
+            for (int i = 0; i < spots; i++)
+            {
+                var spot = new System.Windows.Shapes.Rectangle
+                {
+                    Width = TileWidth - 8, Height = Math.Max(0, slot.Height - 8), RadiusX = 5, RadiusY = 5,
+                    Stroke = C.SubtleText, StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 3 }, Opacity = 0.5,
+                };
+                Canvas.SetLeft(spot, slot.Right + i * TileWidth + 4);
+                Canvas.SetTop(spot, slot.Top + 4);
+                emptySpots.Children.Add(spot);
+            }
+            if (DropHintWidth() <= 0) return;
+            dropHint.Foreground = C.Text;
+            Canvas.SetLeft(dropHint, slot.Right + spots * TileWidth);
+            Canvas.SetTop(dropHint, slot.Top + (slot.Height - dropHint.DesiredSize.Height) / 2);
+            emptySpots.Children.Add(dropHint);
+        }
+
         Tile MakeTile(DrawerItem item)
         {
             var t = new Tile { Item = item };
@@ -3053,11 +3806,11 @@ namespace TaskbarDrawer
                 icon = new Border
                 {
                     Width = S.IconSize, Height = S.IconSize, CornerRadius = new CornerRadius(6),
-                    Background = new SolidColorBrush(P.Hover),
+                    Background = new SolidColorBrush(C.Hover),
                     Child = new TextBlock
                     {
                         Text = item.Name.Length > 0 ? item.Name.Substring(0, 1).ToUpperInvariant() : "?",
-                        Foreground = P.Text, FontSize = S.IconSize * 0.5, FontWeight = FontWeights.SemiBold,
+                        Foreground = C.Text, FontSize = S.IconSize * 0.5, FontWeight = FontWeights.SemiBold,
                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                     },
                 };
@@ -3070,14 +3823,16 @@ namespace TaskbarDrawer
                 sp.Children.Add(icon);
                 sp.Children.Add(new TextBlock
                 {
-                    Text = item.Name, FontSize = 11, Foreground = P.Text, TextAlignment = TextAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = Math.Max(64, S.IconSize + 28),
+                    Effect = !WallpaperOn ? null : new DropShadowEffect // readable over any picture
+                        { BlurRadius = 4, ShadowDepth = 0, Opacity = 0.9, Color = look.IsBright ? Colors.White : Colors.Black },
+                    Text = item.Name, FontSize = 11, Foreground = C.Text, TextAlignment = TextAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = LabelWidth,
                     Margin = new Thickness(0, 4, 0, 0),
                 });
                 body = sp;
             }
 
-            t.Fill = new SolidColorBrush(P.Clear);
+            t.Fill = new SolidColorBrush(C.Clear);
             t.Rise = new TranslateTransform();
             t.Shift = new TranslateTransform();
             t.Split = new TranslateTransform();
@@ -3098,7 +3853,7 @@ namespace TaskbarDrawer
             // "Open" indicator under the icon (like the taskbar's), shown while a group's popup is up.
             t.Pill = new Border
             {
-                Height = 3, Width = 6, CornerRadius = new CornerRadius(1.5), Background = P.Accent, Opacity = 0,
+                Height = 3, Width = 6, CornerRadius = new CornerRadius(1.5), Background = C.Accent, Opacity = 0,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = atTop ? VerticalAlignment.Top : VerticalAlignment.Bottom,
                 Margin = atTop ? new Thickness(0, -(padY - 1), 0, 0) : new Thickness(0, 0, 0, -(padY - 1)), IsHitTestVisible = false,
             };
@@ -3136,14 +3891,14 @@ namespace TaskbarDrawer
 
             t.Visual.MouseEnter += (o, e) => Trace.Write("TILE enter " + item.Name);
             t.Visual.MouseLeave += (o, e) => Trace.Write("TILE leave " + item.Name);
-            t.Visual.MouseEnter += (o, e) => { if (dragItem == null && ghost == null) Fade(t, P.Hover, 1.0, 140); };
-            t.Visual.MouseLeave += (o, e) => { if (pressTile != t) Fade(t, groupTile == t ? P.Hover : P.Clear, 1.0, 200); };
+            t.Visual.MouseEnter += (o, e) => { if (dragItem == null && ghost == null) Fade(t, C.Hover, 1.0, 140); };
+            t.Visual.MouseLeave += (o, e) => { if (pressTile != t) Fade(t, groupTile == t ? C.Hover : C.Clear, 1.0, 200); };
             t.Visual.MouseLeftButtonDown += (o, e) =>
             {
                 pressTile = t;
                 pressPoint = e.GetPosition(this);
                 t.Visual.CaptureMouse();
-                Fade(t, P.Press, 0.92, 90);
+                Fade(t, C.Press, 0.92, 90);
                 e.Handled = true;
             };
             t.Visual.MouseMove += (o, e) =>
@@ -3153,7 +3908,7 @@ namespace TaskbarDrawer
                 if (Math.Abs(moved.X) < DragStartDip && Math.Abs(moved.Y) < DragStartDip) return;
                 pressTile = null;
                 t.Visual.ReleaseMouseCapture();
-                Fade(t, P.Clear, 1.0, 120);
+                Fade(t, C.Clear, 1.0, 120);
                 StartDrag(t);
             };
             t.Visual.MouseLeftButtonUp += (o, e) =>
@@ -3164,7 +3919,7 @@ namespace TaskbarDrawer
                 t.Visual.ReleaseMouseCapture();
                 Point pos = e.GetPosition(t.Visual);
                 bool inside = pos.X >= 0 && pos.Y >= 0 && pos.X <= t.Visual.ActualWidth && pos.Y <= t.Visual.ActualHeight;
-                Fade(t, inside ? P.Hover : P.Clear, 1.0, 120);
+                Fade(t, inside ? C.Hover : C.Clear, 1.0, 120);
                 if (inside) Launch(item, t);
             };
             t.Visual.MouseRightButtonUp += (o, e) => { OpenMenu(t); e.Handled = true; };
@@ -3361,6 +4116,7 @@ namespace TaskbarDrawer
         void OnDragEnter(object sender, DragEventArgs e)
         {
             dropImageRefused = false;
+            if (dragItem == null) ShellOps.PlainDropImage(e.Data);
             OnDragOver(sender, e);
         }
 
@@ -3442,22 +4198,13 @@ namespace TaskbarDrawer
 
         // -------------------------------------------------------------- taskbar -> drawer (polled drag)
 
-        bool PastTaskbarEdge(TaskbarPress d, Native.POINT p)
-        {
-            Native.RECT tr;
-            if (!Native.GetWindowRect(d.Taskbar, out tr)) return false;
-            IntPtr mon = Native.MonitorFromWindow(d.Taskbar, Native.MONITOR_DEFAULTTONEAREST);
-            var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
-            if (!Native.GetMonitorInfo(mon, ref mi)) return false;
-            bool top = (tr.Top - mi.rcMonitor.Top) < (mi.rcMonitor.Bottom - tr.Bottom);
-            int margin = (int)(10 * Native.DpiOfMonitor(mon) / 96.0);
-            return top ? p.Y > tr.Bottom + margin : p.Y < tr.Top - margin;
-        }
-
         void BeginTaskbarDrag(TaskbarPress d)
         {
             d.Active = true;
             suppressed = false;
+            Native.POINT at;
+            Native.GetCursorPos(out at);
+            if (!d.NativeEnded && PhysicalMouse.LeftHeld) PhysicalMouse.Take(d, at);
             d.PinnedLnk = ShellOps.FindPinned(d.ButtonName, d.CleanName, d.AppId);
             string iconSource = d.PinnedLnk ?? (d.AppId != null ? @"shell:AppsFolder\" + d.AppId : null);
             ImageSource icon = iconSource != null ? ShellIcon.Get(iconSource, IconPx) : null;
@@ -3466,48 +4213,16 @@ namespace TaskbarDrawer
             if (P == null) P = Palette.For(lightTheme);
             ghost = new Ghost(icon, S.IconSize, P);
             ghost.Show();
-            Native.POINT at;
-            if (Native.GetCursorPos(out at)) { ghost.MoveTo(at); EndNativeDrag(d, at); }
+            if (d.Returning) at = PhysicalMouse.Hand; else Native.GetCursorPos(out at);
+            ghost.MoveTo(at);
             CompositionTarget.Rendering += OnTaskbarDragFrame;
-        }
-
-        // The taskbar is running its own reorder drag from the same press, and only a release ends it:
-        // losing the capture or Esc leave the button following the cursor. So once the press belongs to
-        // the drawer, the taskbar gets the end of its drag, at the spot it began: the button lands back
-        // home, and it isn't a click because a drag was under way. The cursor is away for about 40 ms.
-        //
-        // From then on Windows believes the button is up, though the finger is still on it, so the real
-        // release is read from a low-level hook (and kept from reaching whatever is under the cursor).
-        void EndNativeDrag(TaskbarPress d, Native.POINT cursor)
-        {
-            if (!PhysicalMouse.Start()) { Log.Write("no mouse hook: leaving the taskbar drag running"); return; }
-            d.NativeEnded = true;
-            d.Returning = true;
-            d.LastCursor = cursor;
-            Native.POINT home = d.Start;
-            Trace.Write("ending native drag: home " + home.X + "," + home.Y + " cursor " + cursor.X + "," + cursor.Y);
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                try
-                {
-                    PhysicalMouse.MoveTo(home.X, home.Y);
-                    Thread.Sleep(16);
-                    PhysicalMouse.MoveTo(home.X, home.Y + 1);
-                    Thread.Sleep(16);
-                    PhysicalMouse.LeftUp();
-                    Thread.Sleep(10);
-                    PhysicalMouse.MoveTo(cursor.X, cursor.Y);
-                }
-                catch (Exception ex) { Log.Write(ex); }
-                Dispatcher.BeginInvoke(new Action(() => d.Returning = false));
-            });
         }
 
         void OnTaskbarDragFrame(object sender, EventArgs e)
         {
             Native.POINT p;
             if (!Native.GetCursorPos(out p)) return;
-            if (tbPress != null && tbPress.Returning) return; // the cursor is away ending the taskbar's drag
+            if (tbPress != null && tbPress.Returning) p = PhysicalMouse.Hand; // the cursor is away ending the taskbar's drag
             if (ghost != null) ghost.MoveTo(p);
             if (shown && hot.Contains(p)) ShowMarker(InsertIndexAt(wrap.PointFromScreen(new Point(p.X, p.Y))));
             else HideMarker();
@@ -3812,7 +4527,7 @@ namespace TaskbarDrawer
             if (t != null)
             {
                 SetOpenIndicator(t, false);
-                if (!t.Visual.IsMouseOver) Fade(t, P.Clear, 1.0, 200);
+                if (!t.Visual.IsMouseOver) Fade(t, C.Clear, 1.0, 200);
             }
             if (!hideIfAway || !shown) return;
             Native.POINT p;
@@ -3942,7 +4657,7 @@ namespace TaskbarDrawer
             var ease = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 5 };
             Animate(t.Pill, FrameworkElement.WidthProperty, on ? 16 : 6, 220, ease, 0, null);
             Animate(t.Pill, UIElement.OpacityProperty, on ? 1 : 0, 160, null, 0, null);
-            if (on) Fade(t, P.Hover, 1.0, 120);
+            if (on) Fade(t, C.Hover, 1.0, 120);
         }
 
         void OpenMenu(Tile tile)
@@ -4198,6 +4913,34 @@ namespace TaskbarDrawer
         }
 
         public void RemoveFromDrawer(DrawerItem item) { RemoveItem(item); }
+
+        // Add an app from Windows' list, or a file, to the end of the drawer. False if it couldn't be added.
+        public bool AddListedApp(string name, string appId)
+        {
+            return AddToEnd(() =>
+            {
+                string lnk = ItemSource.Unique(Path.Combine(S.ItemsFolder, ItemSource.SafeFileName(name) + ".lnk"));
+                return ShellOps.ShortcutToListedApp(appId, lnk) ? lnk : null;
+            });
+        }
+
+        public bool AddFile(string file) { return AddToEnd(() => ItemSource.Add(S, file)); }
+
+        bool AddToEnd(Func<string> create)
+        {
+            if (dirty) Rebuild(); // not opened since something changed: know what's in it first
+            string created = null;
+            try { created = create(); } catch (Exception ex) { Log.Write(ex); }
+            if (created == null) return false;
+            if (TileWithKey(ItemSource.KeyOf(created)) != null) // already there
+            {
+                try { File.Delete(created); } catch (Exception ex) { Log.Write(ex); }
+                return true;
+            }
+            string name = ItemSource.DisplayNameOf(created);
+            Relayout(() => InsertName(name, items.Count));
+            return true;
+        }
 
         static void Run(string exe, string args)
         {
@@ -5095,8 +5838,13 @@ namespace TaskbarDrawer
 
         public static string AppIdOfWindow(IntPtr hwnd)
         {
-            string id;
-            return Resolver.GetAppIDForWindow(hwnd, out id, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == 0 ? id : null;
+            try
+            {
+                string id;
+                if (Resolver.GetAppIDForWindow(hwnd, out id, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == 0 && !string.IsNullOrEmpty(id)) return id;
+            }
+            catch (Exception ex) { Log.Write("app id of a window: " + ex.Message); }
+            return AppWindows.ProcessPathOf(hwnd); // what the taskbar goes by for a plain program
         }
 
         // The AppUserModelID the taskbar would group this shortcut under, or null.
@@ -5176,6 +5924,7 @@ namespace TaskbarDrawer
         // The sections above the app's own rows: Pinned, then the app's categories in its order.
         public static List<MenuEntry> Read(string appId, string appPath, int px, ImageSource appIcon, Action launched)
         {
+            if (Program.Basic) return new List<MenuEntry>();
             var entries = new List<MenuEntry>();
             if (string.IsNullOrEmpty(appId)) return entries;
             var timer = Stopwatch.StartNew();
@@ -5593,6 +6342,14 @@ namespace TaskbarDrawer
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
         [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+
+        public static void BringForward(IntPtr h)
+        {
+            if (IsIconic(h)) ShowWindowAsync(h, 9 /* SW_RESTORE */);
+            SetForegroundWindow(h);
+        }
         [StructLayout(LayoutKind.Sequential)]
         struct WINDOWPLACEMENT { public int length, flags, showCmd; public POINT min, max; public RECT normal; }
 
@@ -5621,7 +6378,35 @@ namespace TaskbarDrawer
                 if (DwmGetWindowAttribute(t, 14 /* DWMWA_CLOAKED */, out cloaked, 4) == 0 && cloaked != 0) continue;
                 return t;
             }
-            return IntPtr.Zero;
+            // Never by that name on this PC? Then perhaps Windows calls it something else now.
+            if (knownHost || FindWindowEx(IntPtr.Zero, IntPtr.Zero, "XamlExplorerHostIslandWindow", null) != IntPtr.Zero) { knownHost = true; return IntPtr.Zero; }
+            return LikelyPreview(taskbar, mon);
+        }
+
+        static bool knownHost;
+
+        // Something of the taskbar's own, standing on it, with the cursor's column in it: wide and tall enough to be a preview.
+        static IntPtr LikelyPreview(IntPtr taskbar, IntPtr mon)
+        {
+            uint shell;
+            RECT bar;
+            POINT p;
+            if (GetWindowThreadProcessId(taskbar, out shell) == 0 || !GetWindowRect(taskbar, out bar) || !GetCursorPos(out p)) return IntPtr.Zero;
+            double sc = DpiOfMonitor(mon) / 96.0;
+            IntPtr found = IntPtr.Zero;
+            EnumWindows((h, l) =>
+            {
+                uint pid;
+                RECT r;
+                if (!IsVisibleUncloaked(h) || GetWindowThreadProcessId(h, out pid) == 0 || pid != shell || h == taskbar) return true;
+                if ((GetWindowLong(h, GWL_EXSTYLE) & 8 /* WS_EX_TOPMOST */) == 0 || !PreviewBounds(h, out r)) return true;
+                int w = r.Right - r.Left, ht = r.Bottom - r.Top;
+                bool onBar = Math.Abs(r.Bottom - bar.Top) < 40 * sc || Math.Abs(r.Top - bar.Bottom) < 40 * sc;
+                if (!onBar || w < 100 * sc || ht < 80 * sc || w > (bar.Right - bar.Left) * 0.95 || p.X < r.Left || p.X > r.Right) return true;
+                found = h;
+                return false;
+            }, IntPtr.Zero);
+            return found;
         }
 
         [DllImport("user32.dll")] static extern int GetWindowRgnBox(IntPtr h, out RECT r);
@@ -5632,7 +6417,16 @@ namespace TaskbarDrawer
             bounds = new RECT();
             RECT box, win;
             int kind = GetWindowRgnBox(host, out box); // 2 = simple, 3 = complex; anything else isn't a clip
-            if ((kind != 2 && kind != 3) || !GetWindowRect(host, out win) || box.Right - box.Left < 16) return false;
+            if (!GetWindowRect(host, out win)) return false;
+            if (kind == 0) // not clipped at all: then it would be as big as the preview itself
+            {
+                MONITORINFO mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (!GetMonitorInfo(MonitorFromWindow(host, MONITOR_DEFAULTTONEAREST), ref mi)
+                    || win.Right - win.Left >= (mi.rcMonitor.Right - mi.rcMonitor.Left) * 0.95 || win.Right - win.Left < 16) return false;
+                bounds = win;
+                return true;
+            }
+            if ((kind != 2 && kind != 3) || box.Right - box.Left < 16) return false;
             bounds.Left = win.Left + box.Left; bounds.Right = win.Left + box.Right;
             bounds.Top = win.Top + box.Top; bounds.Bottom = win.Top + box.Bottom;
             return true;

@@ -17,4 +17,4 @@ jobs:
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist\*.zip).FullName --generate-notes
+        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist\*.zip, dist\*.exe).FullName --generate-notes

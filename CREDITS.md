@@ -1,7 +1,8 @@
 # Credits
 
-TaskbarDrawer contains no code from the projects below. It works alongside them and is not affiliated with or
-endorsed by any of them. Each one belongs to its authors and is under its own license.
+TaskbarDrawer itself contains no code from the projects below. It works alongside them and is not affiliated with or
+endorsed by any of them. Each one belongs to its authors and is under its own license. The download with AppGroup includes
+a build of the AppGroup fork, with its license, unchanged except for being packaged.
 
 ## Works with
 
@@ -10,7 +11,7 @@ endorsed by any of them. Each one belongs to its authors and is under its own li
   AppGroup's fork uses.
 - **[AppGroup fork](https://github.com/shawnm07/AppGroup/tree/notification-badges)** by shawnm07 (MIT), based on
   AppGroup. Adds notification badges, sharper group icons, popup placement and a popup that doesn't flash empty.
-  This is the build TaskbarDrawer is tested with. Standard AppGroup works too.
+  This is the build TaskbarDrawer is tested with, and the one in the download with AppGroup. Standard AppGroup works too.
 - **[TranslucentTB](https://github.com/TranslucentTB/TranslucentTB)** by Charles Milette and contributors (GPL-3.0).
   Makes the taskbar translucent. TaskbarDrawer only reads its `settings.json`, so the drawer's color and style match
   the taskbar.

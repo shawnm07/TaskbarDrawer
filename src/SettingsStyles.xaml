@@ -244,6 +244,7 @@
 
   <!-- Search box -->
   <Style x:Key="Search" TargetType="TextBox">
+    <Setter Property="Tag" Value="Find a setting"/>
     <Setter Property="Foreground" Value="{DynamicResource Text}"/>
     <Setter Property="CaretBrush" Value="{DynamicResource Text}"/>
     <Setter Property="SelectionBrush" Value="{DynamicResource Accent}"/>
@@ -256,7 +257,7 @@
           <Grid>
             <Border x:Name="Bd" CornerRadius="4" BorderThickness="1" Background="{DynamicResource Control}" BorderBrush="{DynamicResource Stroke}"/>
             <Border x:Name="Line" Height="2" VerticalAlignment="Bottom" CornerRadius="0,0,4,4" Background="{DynamicResource Accent}" Visibility="Collapsed"/>
-            <TextBlock x:Name="Hint" Text="Find a setting" Margin="12,0,32,0" VerticalAlignment="Center" Foreground="{DynamicResource Secondary}" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Margin="12,0,32,0" VerticalAlignment="Center" Foreground="{DynamicResource Secondary}" Visibility="Collapsed" IsHitTestVisible="False"/>
             <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="{DynamicResource Secondary}" IsHitTestVisible="False"/>
             <ScrollViewer x:Name="PART_ContentHost" Margin="10,0,32,0" VerticalAlignment="Center" Focusable="False"/>
           </Grid>

@@ -1,0 +1,45 @@
+TASKBARDRAWER 1.0.2 WITH APPGROUP
+
+A second row of apps that slides up when you hover your taskbar.
+
+
+TO INSTALL
+
+1. Double-click TaskbarDrawer.
+2. If Windows says it protected your PC, click "More info", then "Run anyway".
+   Windows says this about small apps that haven't paid for a certificate.
+3. The drawer opens above your taskbar. Drag apps onto it.
+
+Already have an older TaskbarDrawer? Do the same. It's replaced, and your
+settings and icons stay.
+
+
+ABOUT APPGROUP
+
+This download also installs AppGroup, which puts several apps behind one icon.
+Click App Group in the drawer to make a group. It shows up in the drawer by
+itself.
+
+Already have AppGroup? Your groups stay exactly as they are. If yours is an older
+version, you're asked whether to update it.
+
+
+TO CHANGE SETTINGS
+
+Click the TaskbarDrawer icon, the first one in the drawer.
+
+
+TO REMOVE IT
+
+Windows Settings > Apps > Installed apps > TaskbarDrawer > Uninstall.
+
+
+GOOD TO KNOW
+
+- It needs Windows 11 and a taskbar along the top or bottom of the screen. A
+  vertical taskbar isn't supported.
+- Window previews are set to appear a little later (0.6 seconds), so they don't
+  get in the way. You can change that in its settings. Removing TaskbarDrawer
+  puts it back.
+
+Help and questions: https://github.com/shawnm07/TaskbarDrawer

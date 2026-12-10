@@ -160,7 +160,7 @@ namespace TaskbarDrawer
                 rb.SetResourceReference(StyleProperty, "Nav");
                 AutomationProperties.SetName(rb, p.Name);
                 rb.Checked += (o, e) => { if (!quiet) Show(page); };
-                rb.Click += (o, e) => { if (search.Text.Length > 0) Show(page); };
+                rb.Click += (o, e) => { if (search.Text.Length > 0 || current != page) Show(page); };
                 p.Nav = rb;
                 nav.Children.Add(rb);
             }
@@ -324,7 +324,11 @@ namespace TaskbarDrawer
             if (pending.Count == 0) return;
             var all = pending.ToList();
             pending.Clear();
-            foreach (var kv in all) Save(kv.Key, kv.Value);
+            foreach (var kv in all)
+            {
+                if (kv.Key == PreviewDelay.Key) PreviewDelay.Set(S.SettingsPath, int.Parse(kv.Value));
+                Save(kv.Key, kv.Value);
+            }
         }
 
         // The drawer picked up a change to its settings or items.
@@ -371,11 +375,12 @@ namespace TaskbarDrawer
             if (q.Length == 0) { if (current != null) Show(current); return; }
             pageTitle.Text = "Results for “" + search.Text.Trim() + "”";
             var results = new StackPanel { Margin = new Thickness(16, 0, 28, 28), MaxWidth = 1000 };
+            var seen = new HashSet<string>(); // some rows are on more than one page
             foreach (var p in pages)
             {
                 var src = new StackPanel();
                 p.Build(src);
-                var hits = src.Children.OfType<FrameworkElement>().Where(c => c.Tag is string && ((string)c.Tag).Contains(q)).ToList();
+                var hits = src.Children.OfType<FrameworkElement>().Where(c => c.Tag is string && ((string)c.Tag).Contains(q) && seen.Add((string)c.Tag)).ToList();
                 if (hits.Count == 0) continue;
                 results.Children.Add(Section(p.Name));
                 foreach (var c in hits) { src.Children.Remove(c); results.Children.Add(c); }
@@ -578,38 +583,100 @@ namespace TaskbarDrawer
             pages.Add(new Page { Name = "About", Glyph = "", Build = BuildAbout });
         }
 
+        // What most people want, in one place. Most of it is on its own page too.
         void BuildGeneral(StackPanel p)
         {
+            if (Program.Basic) p.Children.Add(Card("\uE7BA", "Running in basic mode", "TaskbarDrawer kept stopping, most likely because Windows was updated, so previews, pings, jump lists and dragging from the taskbar are off. Restart tries everything again; a newer TaskbarDrawer may fix it", Btn("Restart", host.RestartApp)));
+            AddAppRow(p);
             p.Children.Add(Card("", "Start at sign-in", "Run TaskbarDrawer when you sign in to Windows", Switch("Start at sign-in", File.Exists(StartupLink()), SetStartup)));
-            p.Children.Add(Card("", "Pause the drawer", "It won’t open until you turn this off or restart the app", Switch("Pause the drawer", host.Paused, v => { quiet = true; host.Paused = v; quiet = false; })));
+            p.Children.Add(Section("Look"));
+            ThemeRow(p);
+            IconSizeRow(p);
+            NamesRow(p);
+            WallpaperRow(p);
+            p.Children.Add(Section("Opening and closing"));
+            OpenDelayRow(p);
+            CloseDelayRow(p);
+            PreviewDelayRow(p);
+            p.Children.Add(Section("Notifications"));
+            PingsRow(p);
             p.Children.Add(Section("App"));
+            p.Children.Add(Card("", "Pause the drawer", "It won’t open until you turn this off or restart the app", Switch("Pause the drawer", host.Paused, v => { quiet = true; host.Paused = v; quiet = false; })));
             p.Children.Add(Card("", "Restart", "Close and reopen TaskbarDrawer", Btn("Restart", host.RestartApp)));
             p.Children.Add(Card("", "Quit", "Close TaskbarDrawer and remove its icon", Btn("Quit", host.QuitApp)));
         }
 
-        void BuildAppearance(StackPanel p)
+        // Rows that are on more than one page.
+        void ThemeRow(StackPanel p)
         {
             Choice(p, "", "Theme", "Colors for the drawer, its menus and this window", "Theme", S.Theme, new[]
             {
                 new[] { "auto", "Use system setting" }, new[] { "light", "Light" }, new[] { "dark", "Dark" },
             }, ApplyColors);
+        }
+
+        void IconSizeRow(StackPanel p)
+        {
+            Number(p, "", "Icon size", "Chosen for your screen until you change it. 24 matches the taskbar's own icons", "IconSize", S.IconSizeAuto ? host.IconSizeNow : S.IconSize, 16, 64, 2, "px");
+        }
+
+        void WallpaperRow(StackPanel p)
+        {
+            Toggle(p, "\uE771", "Show wallpaper through the drawer", "See your live desktop background behind the icons, even with apps in the way. Color and style follow TranslucentTB, and it turns off while TranslucentTB is closed", "WallpaperBackground", S.WallpaperBackground);
+        }
+
+        void NamesRow(StackPanel p)
+        {
+            Toggle(p, "", "Show names", "Put each name under its icon instead of in a tooltip", "ShowLabels", S.ShowLabels);
+        }
+
+        void OpenDelayRow(StackPanel p)
+        {
+            Number(p, "", "Open delay", "How long to rest on the taskbar's apps before the drawer opens", "HoverDelayMs", S.HoverDelayMs, 0, 1500, 50, "ms");
+        }
+
+        void CloseDelayRow(StackPanel p)
+        {
+            Number(p, "", "Close delay", "How long after the cursor leaves before the drawer closes", "HideDelayMs", S.HideDelayMs, 0, 2000, 50, "ms");
+        }
+
+        void PreviewDelayRow(StackPanel p)
+        {
+            Number(p, "", "Window preview delay", "How long to rest on an app before Windows shows its preview. Longer gives you time to reach the drawer. It’s a Windows-wide setting, so tooltips and menus in other apps may wait longer too. Windows normally uses 400", PreviewDelay.Key, PreviewDelay.Current, 100, 3000, 100, "ms");
+        }
+
+        void PingsRow(StackPanel p)
+        {
+            Toggle(p, "", "Pings on drawer icons", "Red counts on apps with notifications. A group adds up its apps", "Badges", S.Badges);
+        }
+
+        void AddAppRow(StackPanel p)
+        {
+            p.Children.Add(Card("\uE710", "Add an app", "Pick from the apps on this PC", Btn("Add app", ShowAddApp)));
+        }
+
+        void BuildAppearance(StackPanel p)
+        {
+            ThemeRow(p);
             Choice(p, "", "Alignment", "Where the drawer's icons sit along the taskbar", "Alignment", S.Alignment, new[]
             {
                 new[] { "auto", "Match the taskbar" }, new[] { "left", "Left" }, new[] { "center", "Center" }, new[] { "right", "Right" },
             });
-            Number(p, "", "Icon size", "24 matches the taskbar's own icons", "IconSize", S.IconSize, 16, 64, 2, "px");
-            Toggle(p, "\uE771", "Show wallpaper through the drawer", "See your live desktop background behind the icons, even with apps in the way. Color and style follow TranslucentTB", "WallpaperBackground", S.WallpaperBackground);
+            IconSizeRow(p);
+            WallpaperRow(p);
             Number(p, "", "Space above the taskbar", "The gap between the taskbar and the drawer", "Gap", S.Gap, 0, 48, 1, "px");
-            Toggle(p, "", "Show names", "Put each name under its icon instead of in a tooltip", "ShowLabels", S.ShowLabels);
+            NamesRow(p);
         }
 
         void BuildBehavior(StackPanel p)
         {
-            Number(p, "", "Open delay", "How long to rest on the taskbar's apps before the drawer opens", "HoverDelayMs", S.HoverDelayMs, 0, 1500, 50, "ms");
+            OpenDelayRow(p);
             Number(p, "\uE962", "Hover area", "How far past the taskbar's first and last app the cursor can be and still open the drawer", "AppsPadding", S.AppsPadding, 0, 200, 4, "px");
-            Number(p, "", "Close delay", "How long after the cursor leaves before the drawer closes", "HideDelayMs", S.HideDelayMs, 0, 2000, 50, "ms");
+            CloseDelayRow(p);
             Number(p, "", "Animation", "How long the drawer takes to slide. 0 turns it off", "AnimationMs", S.AnimationMs, 0, 600, 10, "ms");
             Toggle(p, "", "Close after opening something", "Hide the drawer once you launch an app from it", "HideAfterLaunch", S.HideAfterLaunch);
+            p.Children.Add(Section("Window previews"));
+            PreviewDelayRow(p);
             p.Children.Add(Section("Dragging"));
             Toggle(p, "", "Drag from the taskbar", "Drag an app up from the taskbar to add it to the drawer", "DragFromTaskbar", S.DragFromTaskbar);
             Toggle(p, "", "Unpin apps moved to the drawer", "Off keeps the app on the taskbar too, in its own place", "UnpinOnMove", S.UnpinOnMove);
@@ -627,6 +694,7 @@ namespace TaskbarDrawer
             appsSignature = AppsSignature();
             int px = (int)Math.Round(20 * (h != IntPtr.Zero ? Native.DpiOfWindow(h) : 96) / 96.0);
 
+            AddAppRow(p);
             p.Children.Add(LinkCard("", "Open drawer folder", "Add shortcuts here, or drag an app up from the taskbar", () => Open("explorer.exe", "\"" + S.ItemsFolder + "\"")));
             Toggle(p, "", "Show AppGroup groups", "New groups appear in the drawer on their own", "IncludeAppGroupGroups", S.IncludeAppGroupGroups, Refresh);
 
@@ -648,7 +716,7 @@ namespace TaskbarDrawer
 
             var apps = ItemSource.Enumerate(S).Where(i => !i.IsAppGroup).ToList();
             p.Children.Add(Section("Apps"));
-            if (apps.Count == 0) p.Children.Add(Card("", "Nothing here yet", "Drag an app up from the taskbar into the drawer", null));
+            if (apps.Count == 0) p.Children.Add(Card("", "Nothing here yet", "Add an app above, or drag one up from the taskbar into the drawer", null));
             foreach (var a in apps)
             {
                 var item = a;
@@ -656,9 +724,143 @@ namespace TaskbarDrawer
             }
         }
 
+        // -------------------------------------------------------------- adding an app
+
+        // Reached from Apps & groups, not from the navigation.
+        void ShowAddApp()
+        {
+            Show(new Page { Name = "Add an app", Build = BuildAddApp });
+        }
+
+        // Where the person's apps are: the desktop, or the Start menu's shortcuts when the desktop has none.
+        static string AppsFolder()
+        {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string everyone = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory); // shown on the desktop too
+            foreach (string dir in new[] { desktop, everyone })
+                try { if (Directory.EnumerateFiles(dir).Any(f => new[] { ".lnk", ".url", ".exe", ".appref-ms" }.Contains(Path.GetExtension(f).ToLowerInvariant()))) return dir; }
+                catch (Exception) { }
+            return Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms);
+        }
+
+        void BrowseForApp()
+        {
+            var d = new OpenFileDialog
+            {
+                Title = "Add to the drawer", Filter = "Apps and shortcuts|*.exe;*.lnk;*.url;*.appref-ms;*.bat;*.cmd|All files|*.*",
+                DereferenceLinks = false, Multiselect = true,
+                InitialDirectory = AppsFolder(),
+            };
+            if (d.ShowDialog(this) != true) return;
+            bool ok = true;
+            foreach (string f in d.FileNames) ok &= host.AddFile(f);
+            if (!ok) MessageBox.Show(this, "Some of those couldn’t be added.", "TaskbarDrawer");
+        }
+
+        void BuildAddApp(StackPanel p)
+        {
+            var page = current;
+            var back = Btn("Back", () => Show(pages.First(x => x.Name == "Apps & groups")));
+            back.HorizontalAlignment = HorizontalAlignment.Left;
+            back.Margin = new Thickness(0, 0, 0, 12);
+            p.Children.Add(back);
+            p.Children.Add(Card("\uE8E5", "Something not listed here", "Pick a program, shortcut or any other file", Btn("Browse", BrowseForApp)));
+            p.Children.Add(Section("Your apps"));
+            var find = new TextBox { Margin = new Thickness(0, 0, 0, 8), Tag = "Search your apps" };
+            find.SetResourceReference(StyleProperty, "Search");
+            AutomationProperties.SetName(find, "Search your apps");
+            p.Children.Add(find);
+            var list = new StackPanel();
+            var status = Label("Finding your apps…", 14, "Secondary");
+            list.Children.Add(status);
+            p.Children.Add(list);
+
+            find.TextChanged += (o, e) =>
+            {
+                string q = find.Text.Trim().ToLowerInvariant();
+                bool any = false;
+                foreach (var c in list.Children.OfType<Border>())
+                {
+                    bool hit = ((string)c.Tag).Contains(q);
+                    c.Visibility = hit ? Visibility.Visible : Visibility.Collapsed;
+                    any |= hit;
+                }
+                status.Text = "No apps found.";
+                status.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
+            };
+
+            int px = (int)Math.Round(20 * (h != IntPtr.Zero ? Native.DpiOfWindow(h) : 96) / 96.0);
+            var settings = S;
+            // Listing apps and drawing their icons takes a second or two, so it happens behind the page.
+            var t = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    var apps = ShellOps.ListedApps();
+                    var have = new HashSet<string>(ItemSource.Enumerate(settings).Select(i => ItemSource.KeyOf(i.Path)), StringComparer.OrdinalIgnoreCase);
+                    var images = new Dictionary<string, Image>();
+                    Dispatcher.Invoke(new Action(() =>
+                    {
+                        if (current != page) return;
+                        status.Visibility = Visibility.Collapsed;
+                        foreach (var app in apps)
+                        {
+                            Image img;
+                            list.Children.Add(AppCard(app.Key, app.Value, have.Contains("app:" + app.Value), out img));
+                            images[app.Value] = img;
+                        }
+                        if (find.Text.Length == 0) return;
+                        string typed = find.Text; // typed while the list was loading
+                        find.Text = "";
+                        find.Text = typed;
+                        find.CaretIndex = typed.Length;
+                    }));
+                    foreach (var app in apps)
+                    {
+                        if (current != page) return;
+                        var icon = ShellIcon.Get(@"shell:AppsFolder\" + app.Value, px);
+                        Image img;
+                        if (icon != null && images.TryGetValue(app.Value, out img)) Dispatcher.BeginInvoke(new Action(() => img.Source = icon));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Write(ex);
+                    Dispatcher.BeginInvoke(new Action(() => status.Text = "Couldn’t list your apps. Use Browse instead."));
+                }
+            });
+            t.SetApartmentState(System.Threading.ApartmentState.STA);
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        Border AppCard(string name, string id, bool added, out Image image)
+        {
+            Button add = null;
+            Action done = () =>
+            {
+                add.Content = "Added";
+                add.IsEnabled = false;
+                add.Opacity = 0.45;
+                AutomationProperties.SetName(add, name + " is in the drawer");
+            };
+            add = Btn("Add", () =>
+            {
+                if (host.AddListedApp(name, id)) done();
+                else MessageBox.Show(this, name + " couldn’t be added.", "TaskbarDrawer");
+            });
+            AutomationProperties.SetName(add, "Add " + name);
+            if (added) done();
+            var card = Card(null, name, null, add, AppIcon.Frame(32));
+            card.Tag = name.ToLowerInvariant();
+            image = ((Grid)card.Child).Children.OfType<Image>().First();
+            image.Source = null;
+            return card;
+        }
+
         void BuildNotifications(StackPanel p)
         {
-            Toggle(p, "", "Pings on drawer icons", "Red counts on apps with notifications. A group adds up its apps", "Badges", S.Badges);
+            PingsRow(p);
             Toggle(p, "", "Total on the Start button", "See there's something waiting with the drawer closed", "StartBadge", S.StartBadge);
         }
 
