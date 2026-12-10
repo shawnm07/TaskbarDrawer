@@ -204,3 +204,31 @@ Thanks to [AppGroup](https://github.com/iandiv/AppGroup) by IanDiv and
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Code signing policy
+
+TaskbarDrawer is applying to the SignPath Foundation. If approved, free code signing will be provided by
+[SignPath.io](https://signpath.io/), with certificates issued by the [SignPath Foundation](https://signpath.org/).
+The existing TaskbarDrawer releases are unsigned.
+
+- Author: [Shawn Marsee](https://github.com/shawnm07)
+- Reviewer: Shawn Marsee
+- Approver: Shawn Marsee
+
+Shawn reviews all external contributions before they are merged and will manually approve each signing request. See the [privacy policy](#privacy-policy).
+
+## Privacy policy
+
+TaskbarDrawer does not collect user data for the project or send telemetry, analytics, or crash reports.
+It uses Windows information such as app names, window titles, jump lists, and notification counts locally
+to display the drawer. It stores preferences, shortcuts, icon order, and diagnostic logs on your PC,
+normally in `%LOCALAPPDATA%\TaskbarDrawer`. TaskbarDrawer has no automatic update checks.
+When you open an external link from Settings or launch a shortcut from the drawer, Windows hands it
+to your browser or the associated app.
+
+The optional **with AppGroup** download includes a [separate AppGroup app](https://github.com/shawnm07/AppGroup/tree/notification-badges).
+AppGroup keeps its settings, groups, and cached icons locally. By default it checks GitHub for updates
+at startup. You can turn off **Check for updates on startup** in AppGroup's settings and still check manually.
+AppGroup can also request remote icons from the hosts specified in internet shortcuts you add.
+Those hosts may receive your IP address. GitHub's handling of requests is described in the
+[GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
