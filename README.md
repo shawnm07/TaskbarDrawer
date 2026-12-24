@@ -58,7 +58,8 @@ If you already have AppGroup, the drawer shows your groups whichever you downloa
 
 It installs for your user only, to `%LOCALAPPDATA%\TaskbarDrawer`, and starts at sign-in. There's no administrator prompt,
 unless you choose to update an AppGroup that was installed for everyone. The release isn't code-signed, so Windows may say
-it protected your PC: click **More info**, then **Run anyway**. You can also [build it yourself](#build).
+it protected your PC: click **More info**, then **Run anyway**. You can [check your download](#check-your-download) first,
+or [build it yourself](#build).
 
 The drawer opens once to show you where it is. After that, hover the apps on your taskbar and it slides up. Drag apps
 onto it to add them, or click its first icon, TaskbarDrawer, and choose **Add app**.
@@ -67,6 +68,21 @@ onto it to add them, or click its first icon, TaskbarDrawer, and choose **Add ap
 
 **To uninstall**, go to Windows Settings > Apps > Installed apps. Your settings and icons are kept in
 `%LOCALAPPDATA%\TaskbarDrawer` in case you come back; delete that folder to remove them too.
+
+### Check your download
+
+From 1.0.3 on, GitHub builds every download from public source code and keeps a
+[signed record](https://github.com/shawnm07/TaskbarDrawer/attestations) of it. To check that yours is one of them and
+hasn't been changed, use [GitHub's command-line tool](https://cli.github.com):
+
+    gh attestation verify TaskbarDrawer.exe --repo shawnm07/TaskbarDrawer
+
+It works on the zips too. Without that tool, compare what `Get-FileHash TaskbarDrawer.exe` says in PowerShell with the
+SHA-256 beside the file under [Releases](https://github.com/shawnm07/TaskbarDrawer/releases).
+
+This shows where the file came from, not what the program does; for that, the code is all here. Some antivirus programs
+flagged 1.0.2 as a generic threat, which we believe is a mistake. If yours flags a download that passes this check, please
+[open an issue](https://github.com/shawnm07/TaskbarDrawer/issues).
 
 ### Requirements
 
@@ -186,7 +202,8 @@ Settings. Every start, stop and restart is written to `TaskbarDrawer.log` in
 
 It compiles with the C# compiler built into Windows, so no SDK is needed. The download with AppGroup also needs git and the
 .NET 8 SDK or later, to build AppGroup from its own repository. Pushing a tag like `v1.0.0` publishes a
-release through GitHub Actions and submits it to winget, where Microsoft's volunteers approve each version.
+release through GitHub Actions, with the text in `docs\release-notes.md`, and submits it to winget, where Microsoft's
+volunteers approve each version.
 
     TaskbarDrawer.exe --preview=8    show the drawer for 8 seconds without hovering
     TaskbarDrawer.exe --settings     open Settings
@@ -209,13 +226,10 @@ MIT. See [LICENSE](LICENSE).
 
 TaskbarDrawer is applying to the SignPath Foundation. If approved, free code signing will be provided by
 [SignPath.io](https://signpath.io/), with certificates issued by the [SignPath Foundation](https://signpath.org/).
-The existing TaskbarDrawer releases are unsigned.
+Releases so far are unsigned.
 
-- Author: [Shawn Marsee](https://github.com/shawnm07)
-- Reviewer: Shawn Marsee
-- Approver: Shawn Marsee
-
-Shawn reviews all external contributions before they are merged and will manually approve each signing request. See the [privacy policy](#privacy-policy).
+Author, reviewer and approver: [Shawn Marsee](https://github.com/shawnm07). Contributions from anyone else are reviewed
+before they're merged, and each signing request will be approved by hand. See the [privacy policy](#privacy-policy).
 
 ## Privacy policy
 
