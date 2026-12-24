@@ -315,19 +315,28 @@ namespace TaskbarDrawer
         public string Alignment = "auto", Theme = "auto";
         public HashSet<string> HideGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        static Dictionary<string, string> lastRead;
+        public static bool Stale; // the file couldn't be read, so these are the settings from before
+
         public static Settings Load()
         {
             var s = new Settings();
             s.BaseDir = AppDomain.CurrentDomain.BaseDirectory;
             s.SettingsPath = Path.Combine(s.BaseDir, "settings.ini");
             s.OrderPath = Path.Combine(s.BaseDir, "order.txt");
-            var d = Ini.Read(s.SettingsPath);
+            Dictionary<string, string> d;
+            try { d = lastRead = Ini.Read(s.SettingsPath); Stale = false; }
+            catch (Exception ex)
+            {
+                Log.Write("settings.ini can't be read just now: " + ex.Message);
+                d = lastRead ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                Stale = true;
+            }
 
             s.ItemsFolder = s.Resolve(Get(d, "ItemsFolder", "Items"));
             s.AppGroupFolder = s.Resolve(Get(d, "AppGroupFolder", @"%LOCALAPPDATA%\AppGroup\Groups"));
             s.IncludeAppGroupGroups = Bool(d, "IncludeAppGroupGroups", true);
-            foreach (string g in Get(d, "HideGroups", "").Split(','))
-                if (g.Trim().Length > 0) s.HideGroups.Add(g.Trim());
+            foreach (string g in SplitNames(Get(d, "HideGroups", ""))) s.HideGroups.Add(g);
 
             s.HoverDelayMs = Int(d, "HoverDelayMs", 50, 0, 5000);
             s.AppsPadding = Int(d, "AppsPadding", 44, 0, 1000);
@@ -360,7 +369,20 @@ namespace TaskbarDrawer
 
         public void SaveHideGroups()
         {
-            Ini.Write(SettingsPath, "HideGroups", string.Join(", ", HideGroups.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
+            if (lastRead == null) return; // never managed to read it, so this list isn't the person's
+            Ini.Write(SettingsPath, "HideGroups", JoinNames(HideGroups.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
+        }
+
+        // Separated by commas, with a name that has one of its own in quotes. No group's name can have a quote in it.
+        static string JoinNames(IEnumerable<string> names)
+        {
+            return string.Join(", ", names.Select(n => n.Contains(",") ? "\"" + n + "\"" : n));
+        }
+
+        static IEnumerable<string> SplitNames(string list)
+        {
+            return Regex.Matches(list, "\"([^\"]*)\"|[^,\"]+").Cast<Match>()
+                .Select(m => (m.Value[0] == '"' ? m.Groups[1].Value : m.Value).Trim()).Where(n => n.Length > 0);
         }
 
         string Resolve(string p)
@@ -464,32 +486,44 @@ namespace TaskbarDrawer
         public static Dictionary<string, string> Read(string path)
         {
             var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            try
+            if (!File.Exists(path)) return d;
+            foreach (string raw in Patiently(() => File.ReadAllLines(path)))
             {
-                if (!File.Exists(path)) return d;
-                foreach (string raw in File.ReadAllLines(path))
-                {
-                    string line = raw.Trim();
-                    if (line.Length == 0 || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
-                    int eq = line.IndexOf('=');
-                    if (eq <= 0) continue;
-                    d[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
-                }
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                d[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
             }
-            catch (Exception ex) { Log.Write(ex); }
             return d;
+        }
+
+        // An editor, a backup or a virus scanner can have the file for a moment. Throws if it's still in use after that.
+        static T Patiently<T>(Func<T> use)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { return use(); }
+                catch (IOException) { if (i == 7) throw; }
+                Thread.Sleep(30);
+            }
+        }
+
+        static void WriteLines(string path, string[] lines)
+        {
+            Patiently(() => { File.WriteAllLines(path, lines); return true; });
         }
 
         public static void Remove(string path, params string[] keys)
         {
-            File.WriteAllLines(path, File.ReadAllLines(path).Where(l =>
+            WriteLines(path, Patiently(() => File.ReadAllLines(path)).Where(l =>
                 !keys.Contains(l.Split('=')[0].Trim(), StringComparer.OrdinalIgnoreCase)).ToArray());
         }
 
         // Replace (or append) "key=value" while keeping comments and layout intact.
         public static void Write(string path, string key, string value)
         {
-            var lines = File.Exists(path) ? File.ReadAllLines(path).ToList() : new List<string>();
+            var lines = File.Exists(path) ? Patiently(() => File.ReadAllLines(path)).ToList() : new List<string>();
             bool done = false;
             for (int i = 0; i < lines.Count; i++)
             {
@@ -504,7 +538,7 @@ namespace TaskbarDrawer
                 }
             }
             if (!done) lines.Add(key + "=" + value);
-            File.WriteAllLines(path, lines.ToArray());
+            WriteLines(path, lines.ToArray());
         }
     }
 
@@ -806,7 +840,16 @@ namespace TaskbarDrawer
 
     static class ItemSource
     {
-        static readonly Regex OrderPrefix = new Regex(@"^\d+[\s._-]+");
+        // Two digits, as in "01 Work". Any number would also take the start of "7-Zip" or "2048 Game".
+        static readonly Regex OrderPrefix = new Regex(@"^\d\d[\s._-]+");
+        static readonly Regex AnyNumber = new Regex(@"^\d+[\s._-]+");
+
+        // What a name was called up to 1.0.2, which is how an older order.txt has it.
+        public static string OldName(string name)
+        {
+            string stripped = AnyNumber.Replace(name, "");
+            return stripped.Length > 0 ? stripped : name;
+        }
         static readonly string[] HiddenExtensions = { ".lnk", ".url", ".appref-ms" };
 
         // Items folder entries, then AppGroup groups, then reordered by order.txt. No icons yet.
@@ -958,7 +1001,8 @@ namespace TaskbarDrawer
             if (names.Count == 0) return;
             var rank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < names.Count; i++) if (!rank.ContainsKey(names[i])) rank[names[i]] = i;
-            var sorted = list.Select((it, i) => new { it, i, r = rank.ContainsKey(it.Name) ? rank[it.Name] : int.MaxValue })
+            Func<string, int> place = n => { int r; return rank.TryGetValue(n, out r) || rank.TryGetValue(ItemSource.OldName(n), out r) ? r : int.MaxValue; };
+            var sorted = list.Select((it, i) => new { it, i, r = place(it.Name) })
                 .OrderBy(x => x.r).ThenBy(x => x.i).Select(x => x.it).ToList();
             list.Clear();
             list.AddRange(sorted);
@@ -1166,7 +1210,7 @@ namespace TaskbarDrawer
                 // Start also lists apps' web pages, manuals and uninstallers.
                 if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(id) || id.Contains("://")) continue;
                 if (name.StartsWith("Uninstall ", StringComparison.OrdinalIgnoreCase)) continue;
-                if (Regex.IsMatch(id, @"\[^\]*\.(chm|html?|pdf|txt|rtf|url|md)$", RegexOptions.IgnoreCase)) continue;
+                if (Regex.IsMatch(id, @"\\[^\\]*\.(chm|html?|pdf|txt|rtf|url|md)$", RegexOptions.IgnoreCase)) continue;
                 list.Add(new KeyValuePair<string, string>(name, id));
             }
             return list.OrderBy(a => a.Key, StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -2669,10 +2713,11 @@ namespace TaskbarDrawer
             Show();
             frameRate = Native.RefreshRate();
             try { tray = new TrayIcon(ShowTrayMenu); } catch (Exception ex) { Log.Write(ex); }
-            pings = new NotificationPings(S.BaseDir, Dispatcher, items ?? ItemSource.Enumerate(S), OnPings, OnStartSpots);
+            if (!Program.Basic) pings = new NotificationPings(S.BaseDir, Dispatcher, items ?? ItemSource.Enumerate(S), OnPings, OnStartSpots);
             pingTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
             pingTimer.Tick += (o, e) => { foreach (var b in startBadges.Values) b.KeepOnTop(); };
             Watch();
+            if (Settings.Stale) RetrySettings();
             poll.Start();
             if (previewSeconds > 0)
             {
@@ -3075,7 +3120,9 @@ namespace TaskbarDrawer
             bool appearing = !shown;
             shown = true;
             SyncWallpaper();
-            if (appearing && sensedReal && S.PreviewSplit) OpenSplit(sensedL, sensedR, sensedFar, true);
+            if (!appearing) return;
+            if (sensedReal && S.PreviewSplit) OpenSplit(sensedL, sensedR, sensedFar, true);
+            else if (Tiles().Any(t => t.SplitTarget != 0)) ResetSplit(); // opened again before it had finished closing
         }
 
         double OffscreenOffset()
@@ -3141,13 +3188,13 @@ namespace TaskbarDrawer
                 Stop(slide, TranslateTransform.YProperty, OffscreenOffset());
                 Stop(panel, UIElement.OpacityProperty, 0);
                 panel.Visibility = Visibility.Hidden;
+                ResetSplit();
                 return;
             }
             int ms = Math.Max(1, S.AnimationMs * 3 / 4);
             Animate(slide, TranslateTransform.YProperty, OffscreenOffset(), ms, new CubicEase { EasingMode = EasingMode.EaseIn }, 0, null);
             Animate(panel, UIElement.OpacityProperty, 0, ms, new QuadraticEase { EasingMode = EasingMode.EaseIn }, 0,
                 () => { if (gen == animGen) { panel.Visibility = Visibility.Hidden; ResetSplit(); } });
-            if (instant) ResetSplit();
         }
 
         void Shake()
@@ -3237,7 +3284,7 @@ namespace TaskbarDrawer
         const double HostMarginDip = 17;    // room the region keeps around the card, for its shadow
         const int PressQuietMs = 300;       // a click dismisses the preview; ignore it while it goes
 
-        bool hostUp, sensedReal;
+        bool hostUp, sensedReal, legacyUp;
         long hostSince, pressedAt = -10000;
         Native.RECT hostFirst;
         int sensedL, sensedR, sensedFar, sensedNear;
@@ -3258,9 +3305,12 @@ namespace TaskbarDrawer
             Native.RECT legacy;
             if (Native.LegacyThumbnailRect(out legacy))
             {
+                legacyUp = true;
                 if (shown) OpenSplit(legacy.Left, legacy.Right, legacy.Top, false);
                 return;
             }
+
+            if (legacyUp) { legacyUp = false; ClosePreview("old-style preview closed"); }
 
             // Alt+Tab uses the same kind of host, but takes the foreground.
             IntPtr host = Native.PreviewHost(taskbar != IntPtr.Zero ? taskbar : currentTaskbar);
@@ -4984,14 +5034,27 @@ namespace TaskbarDrawer
             catch (Exception ex) { Log.Write(ex); }
         }
 
+        // Nothing will say when a settings.ini that was in use becomes free, so look again shortly.
+        void RetrySettings()
+        {
+            var later = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            later.Tick += (o, e) => { later.Stop(); settingsChanged = true; Reload(); };
+            later.Start();
+        }
+
         void Reload()
         {
             if (settingsChanged)
             {
                 settingsChanged = false;
-                S = Settings.Load();
-                Watch();
-                dirty = true;
+                var fresh = Settings.Load();
+                if (Settings.Stale) RetrySettings();
+                else
+                {
+                    S = fresh;
+                    Watch();
+                    dirty = true;
+                }
             }
             if (settingsWindow != null) settingsWindow.HostReloaded();
             // Our own edits already re-rendered; skip if nothing actually changed.
@@ -5845,7 +5908,7 @@ namespace TaskbarDrawer
             try
             {
                 string id;
-                if (Resolver.GetAppIDForWindow(hwnd, out id, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == 0 && !string.IsNullOrEmpty(id)) return id;
+                if (!Program.Basic && Resolver.GetAppIDForWindow(hwnd, out id, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == 0 && !string.IsNullOrEmpty(id)) return id;
             }
             catch (Exception ex) { Log.Write("app id of a window: " + ex.Message); }
             return AppWindows.ProcessPathOf(hwnd); // what the taskbar goes by for a plain program
@@ -5861,7 +5924,7 @@ namespace TaskbarDrawer
                 string id = null;
                 IShellItem item;
                 Guid iid = typeof(IShellItem).GUID;
-                if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item) == 0 && item != null)
+                if (!Program.Basic && SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item) == 0 && item != null)
                 {
                     try { if (Resolver.GetAppIDForShortcut(item, out id) == 0 && !string.IsNullOrEmpty(id)) return id; }
                     finally { Marshal.ReleaseComObject(item); }

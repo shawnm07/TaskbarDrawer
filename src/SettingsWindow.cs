@@ -326,7 +326,8 @@ namespace TaskbarDrawer
             pending.Clear();
             foreach (var kv in all)
             {
-                if (kv.Key == PreviewDelay.Key) PreviewDelay.Set(S.SettingsPath, int.Parse(kv.Value));
+                try { if (kv.Key == PreviewDelay.Key) PreviewDelay.Set(S.SettingsPath, int.Parse(kv.Value)); }
+                catch (Exception ex) { Log.Write(ex); }
                 Save(kv.Key, kv.Value);
             }
         }

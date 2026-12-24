@@ -19,7 +19,7 @@ Without TranslucentTB, it has its own background, dark or light like Windows.
 - **One small program:** double-click to install. It runs on the .NET Framework 4.8 that comes with Windows.
 - **Any display setup:** per-monitor scaling, any resolution, multiple monitors with their own taskbars, taskbar
   on the top or bottom, left or center alignment, light or dark.
-- **Light:** about 4% of one CPU core and 110 MB of memory on the machine it's developed on.
+- **Light:** about 1% of one CPU core and 110 MB of memory on the machine it's developed on.
 - **Your wallpaper through the drawer:** with TranslucentTB, live, even with apps in between, in its color and style.
 
 ## Install
@@ -92,7 +92,7 @@ restarts Explorer. `-Undo` restores them.
 
 ## What's in the drawer
 1. Everything in `%LOCALAPPDATA%\TaskbarDrawer\Items` (shortcuts, files, folders), sorted by
-   name. Prefix with numbers to order them: `01 Work.lnk` shows as "Work".
+   name. Start with two digits to order them: `01 Work.lnk` shows as "Work".
 2. Every AppGroup group, found automatically in `%LOCALAPPDATA%\AppGroup\Groups`.
    New groups appear by themselves. Hide one in Settings > Apps & groups, or with `HideGroups=` in settings.
 

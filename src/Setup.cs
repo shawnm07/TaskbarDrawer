@@ -30,6 +30,9 @@ namespace TaskbarDrawer
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool DeleteFile(string path);
 
+        // By its full path: by name alone, a file called the same beside the installer (in Downloads, say) would run instead.
+        public static string Windows(string program) { return Path.Combine(Environment.SystemDirectory, program); }
+
         // A copy that has been running from its own folder keeps its settings and icons there, so it's left alone.
         public static bool IsNeeded()
         {
@@ -141,8 +144,8 @@ namespace TaskbarDrawer
                 Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
                 File.SetAttributes(Exe, FileAttributes.Normal);
                 // A running program can't delete itself, so this outlives it by a couple of seconds.
-                Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 3 127.0.0.1 >nul & del /q \"" + Exe + "\" \"" + Exe + ".config\"")
-                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath() });
+                Process.Start(new ProcessStartInfo(Setup.Windows("cmd.exe"), "/c ping -n 3 127.0.0.1 >nul & del /q \"" + Exe + "\" \"" + Exe + ".config\"")
+                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory });
                 return 0;
             }
             catch (Exception ex)
@@ -293,8 +296,8 @@ namespace TaskbarDrawer
             {
                 Extract(temp);
                 Stop(exe);
-                using (var p = Process.Start(new ProcessStartInfo("robocopy.exe", "\"" + temp + "\" \"" + dir + "\" /E /R:3 /W:1")
-                    { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden }))
+                using (var p = Process.Start(new ProcessStartInfo(Setup.Windows("robocopy.exe"), "\"" + temp + "\" \"" + dir + "\" /E /R:3 /W:1")
+                    { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Environment.SystemDirectory }))
                 {
                     p.WaitForExit();
                     if (p.ExitCode >= 8) throw new IOException("Windows couldn't copy its files (" + p.ExitCode + ").");
@@ -384,8 +387,8 @@ namespace TaskbarDrawer
                 }
                 Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
                 // This program is in that folder, so the folder goes once it has closed.
-                Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + Dir + "\"")
-                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath() });
+                Process.Start(new ProcessStartInfo(Setup.Windows("cmd.exe"), "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + Dir + "\"")
+                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory });
                 return 0;
             }
             catch (Exception ex)
