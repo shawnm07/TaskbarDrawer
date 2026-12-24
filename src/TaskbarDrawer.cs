@@ -9,8 +9,8 @@
 //                       removes it once the pin appears)
 //   within the drawer : drag to reorder (saved to order.txt)
 //
-// Built with the C# compiler that ships with .NET Framework 4.8 (present on every Windows 11
-// install), so it needs no runtime install. Language level: C# 5.
+// Runs on the .NET Framework 4.8 that's part of every Windows 11 install, so it needs no runtime
+// install. Language level: C# 5.
 
 using System;
 using System.Collections.Generic;
@@ -38,7 +38,10 @@ using ComDataObject = System.Runtime.InteropServices.ComTypes.IDataObject;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 [assembly: System.Reflection.AssemblyTitle("TaskbarDrawer")]
 [assembly: System.Reflection.AssemblyProduct("TaskbarDrawer")]
-[assembly: System.Reflection.AssemblyVersion("1.0.3.0")]
+[assembly: System.Reflection.AssemblyDescription("A second row of apps above the Windows 11 taskbar")]
+[assembly: System.Reflection.AssemblyCompany("shawnm07")]
+[assembly: System.Reflection.AssemblyCopyright("MIT License, https://github.com/shawnm07/TaskbarDrawer")]
+[assembly: System.Reflection.AssemblyVersion("1.0.4.0")]
 
 namespace TaskbarDrawer
 {

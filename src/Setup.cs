@@ -9,7 +9,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
@@ -27,8 +26,6 @@ namespace TaskbarDrawer
         public static readonly string Items = Path.Combine(Dir, "Items");
         static readonly string StartupLink = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "TaskbarDrawer.lnk");
         static readonly string Self = Assembly.GetExecutingAssembly().Location;
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool DeleteFile(string path);
 
         // By its full path: by name alone, a file called the same beside the installer (in Downloads, say) would run instead.
         public static string Windows(string program) { return Path.Combine(Environment.SystemDirectory, program); }
@@ -86,7 +83,6 @@ namespace TaskbarDrawer
                     Thread.Sleep(300);
                 }
             }
-            DeleteFile(Exe + ":Zone.Identifier"); // the copy inherits "downloaded from the internet", already agreed to
             if (!File.Exists(ini))
                 using (var from = Assembly.GetExecutingAssembly().GetManifestResourceStream("settings.ini"))
                 using (var to = File.Create(ini)) from.CopyTo(to);
@@ -103,11 +99,15 @@ namespace TaskbarDrawer
         // The package with AppGroup carries the plain program inside it, so what's installed isn't as big as the package.
         static void WriteExe()
         {
-            using (var plain = Assembly.GetExecutingAssembly().GetManifestResourceStream("TaskbarDrawer.exe"))
-            {
-                if (plain == null) { File.Copy(Self, Exe, true); return; }
-                using (var to = File.Create(Exe)) plain.CopyTo(to);
-            }
+            using (var from = Assembly.GetExecutingAssembly().GetManifestResourceStream("TaskbarDrawer.exe") ?? File.OpenRead(Self))
+            using (var to = File.Create(Exe)) from.CopyTo(to);
+        }
+
+        // A running program can't delete itself, but it can be moved, and Windows clears out the temporary folder.
+        public static void MoveAway(string exe)
+        {
+            try { File.Move(exe, Path.Combine(Path.GetTempPath(), "TaskbarDrawer-removed-" + Guid.NewGuid().ToString("N") + ".exe")); }
+            catch (Exception ex) { Log.Write(ex); } // the temporary folder is on another drive: the file stays, and does nothing
         }
 
         // The entry in Windows Settings > Apps > Installed apps.
@@ -143,9 +143,8 @@ namespace TaskbarDrawer
                 File.Delete(Path.Combine(Items, "TaskbarDrawer.lnk"));
                 Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
                 File.SetAttributes(Exe, FileAttributes.Normal);
-                // A running program can't delete itself, so this outlives it by a couple of seconds.
-                Process.Start(new ProcessStartInfo(Setup.Windows("cmd.exe"), "/c ping -n 3 127.0.0.1 >nul & del /q \"" + Exe + "\" \"" + Exe + ".config\"")
-                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory });
+                File.Delete(Exe + ".config");
+                if (string.Equals(Self, Exe, StringComparison.OrdinalIgnoreCase)) MoveAway(Exe); else File.Delete(Exe);
                 return 0;
             }
             catch (Exception ex)
@@ -386,9 +385,18 @@ namespace TaskbarDrawer
                     if (cmd != null && cmd.IndexOf(Dir + "\\", StringComparison.OrdinalIgnoreCase) >= 0) run.DeleteValue("AppGroup", false);
                 }
                 Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
-                // This program is in that folder, so the folder goes once it has closed.
-                Process.Start(new ProcessStartInfo(Setup.Windows("cmd.exe"), "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + Dir + "\"")
-                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory });
+                Environment.CurrentDirectory = Environment.SystemDirectory; // a folder that's in use can't be removed
+                string self = Assembly.GetExecutingAssembly().Location;
+                if (self.StartsWith(Dir + "\\", StringComparison.OrdinalIgnoreCase)) Setup.MoveAway(self);
+                for (int i = 0; Directory.Exists(Dir); i++)
+                {
+                    try { Directory.Delete(Dir, true); }
+                    catch (Exception ex) // AppGroup may take a moment to let go
+                    {
+                        if (i == 9 || !(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                        Thread.Sleep(300);
+                    }
+                }
                 return 0;
             }
             catch (Exception ex)

@@ -80,8 +80,11 @@ hasn't been changed, use [GitHub's command-line tool](https://cli.github.com):
 It works on the zips too. Without that tool, compare what `Get-FileHash TaskbarDrawer.exe` says in PowerShell with the
 SHA-256 beside the file under [Releases](https://github.com/shawnm07/TaskbarDrawer/releases).
 
-This shows where the file came from, not what the program does; for that, the code is all here. Some antivirus programs
-flagged 1.0.2 as a generic threat, which we believe is a mistake. If yours flags a download that passes this check, please
+This shows where the file came from, not what the program does; for that, the code is all here. From 1.0.4 on, you can also
+[build it yourself](#build) from a release's source and get exactly the same `TaskbarDrawer.exe`.
+
+Some antivirus programs flagged 1.0.2 and 1.0.3 as a generic threat, which we believe is a mistake. Few flag 1.0.4, which is
+built with a newer compiler. If yours flags a download that passes this check, please
 [open an issue](https://github.com/shawnm07/TaskbarDrawer/issues).
 
 ### Requirements
@@ -200,7 +203,8 @@ Settings. Every start, stop and restart is written to `TaskbarDrawer.log` in
     powershell -ExecutionPolicy Bypass -File install.ps1   builds and installs from source
     powershell -ExecutionPolicy Bypass -File package.ps1   ->  dist\, both downloads (-NoAppGroup for just the first)
 
-It compiles with the C# compiler built into Windows, so no SDK is needed. The download with AppGroup also needs git and the
+No SDK is needed: the first build downloads Microsoft's C# compiler from nuget.org (23 MB) and checks it. It's always the same
+version, so the same source always gives the same `TaskbarDrawer.exe`. The download with AppGroup also needs git and the
 .NET 8 SDK or later, to build AppGroup from its own repository. Pushing a tag like `v1.0.0` publishes a
 release through GitHub Actions, with the text in `docs\release-notes.md`, and submits it to winget, where Microsoft's
 volunteers approve each version.

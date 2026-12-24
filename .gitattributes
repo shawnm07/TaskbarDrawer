@@ -2,3 +2,8 @@
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.ico binary
+# Always the same line endings, since some of these files go into the program and it has to come out the same everywhere.
+*.cs text eol=crlf
+*.xaml text eol=crlf
+*.ini text eol=crlf
+*.manifest text eol=crlf
