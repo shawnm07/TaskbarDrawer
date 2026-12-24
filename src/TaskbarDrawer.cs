@@ -1662,7 +1662,7 @@ namespace TaskbarDrawer
             }
             else if (!wantThumb && thumb != IntPtr.Zero) { DwmUnregisterThumbnail(thumb); thumb = IntPtr.Zero; }
 
-            bool moved = !visible || r.Left != last.Left || r.Top != last.Top || r.Right != last.Right || r.Bottom != last.Bottom;
+            bool moved = Native.Unminimize(host) || !visible || r.Left != last.Left || r.Top != last.Top || r.Right != last.Right || r.Bottom != last.Bottom;
             Native.RECT desktop;
             if (thumb != IntPtr.Zero && (moved || fresh || tint != lastTint) && Native.GetWindowRect(source, out desktop))
             {
@@ -2148,6 +2148,7 @@ namespace TaskbarDrawer
                 int round = 2; // DWMWCP_ROUND
                 DwmSetWindowAttribute(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref round, 4);
                 Native.ExcludeFromPeek(h);
+                Native.KeepUnminimized(HwndSource.FromHwnd(h));
                 HwndSource.FromHwnd(h).AddHook((IntPtr w, int msg, IntPtr a, IntPtr b, ref bool handled) =>
                 {
                     if (msg != Native.WM_MOUSEACTIVATE) return IntPtr.Zero;
@@ -2651,6 +2652,7 @@ namespace TaskbarDrawer
                 Native.SetWindowLong(hwnd, Native.GWL_EXSTYLE, ex);
                 Native.ExcludeFromPeek(hwnd); // stay visible while a preview thumbnail peeks at a window
                 HwndSource.FromHwnd(hwnd).AddHook(WndProc);
+                Native.KeepUnminimized(HwndSource.FromHwnd(hwnd));
             };
 
             PhysicalMouse.Took = d => Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() => { if (tbPress == d && !d.Active) BeginTaskbarDrag(d); }));
@@ -3047,6 +3049,7 @@ namespace TaskbarDrawer
             int y = atTop ? Math.Max(tr.Bottom, m.Top) : Math.Min(tr.Top, m.Bottom) - h;
 
             VirtualDesktops.KeepOnCurrent(hwnd);
+            Native.Unminimize(hwnd);
             // Twice: if the move crosses monitors, WPF rescales to its own suggested rect first.
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
@@ -5203,6 +5206,7 @@ namespace TaskbarDrawer
                 int ex = Native.GetWindowLong(h, Native.GWL_EXSTYLE);
                 Native.SetWindowLong(h, Native.GWL_EXSTYLE, (ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT) & ~Native.WS_EX_APPWINDOW);
                 Native.ExcludeFromPeek(h);
+                Native.KeepUnminimized(HwndSource.FromHwnd(h));
             };
         }
 
@@ -6344,6 +6348,29 @@ namespace TaskbarDrawer
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+
+        // Minimizing everything, which Windows can also do when a monitor is unplugged, takes the drawer's windows with
+        // it. They have no taskbar button to bring them back, and a minimized window can be moved but not sized, so it
+        // would stay a sliver in the corner with its icons cut off. True if it was minimized.
+        public static bool Unminimize(IntPtr h)
+        {
+            if (h == IntPtr.Zero || !IsIconic(h)) return false;
+            ShowWindow(h, 4 /* SW_SHOWNOACTIVATE */);
+            return true;
+        }
+
+        // Undoes it as soon as it happens, for a window that's always there.
+        public static void KeepUnminimized(System.Windows.Interop.HwndSource source)
+        {
+            source.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
+            {
+                if (msg == 0x5 /* WM_SIZE */ && w == (IntPtr)1 /* SIZE_MINIMIZED */)
+                    source.Dispatcher.BeginInvoke(new Action(() => Unminimize(h)));
+                return IntPtr.Zero;
+            });
+        }
 
         public static void BringForward(IntPtr h)
         {
