@@ -1,4 +1,4 @@
-TASKBARDRAWER 1.0.2
+TASKBARDRAWER 1.0.3
 
 A second row of apps that slides up when you hover your taskbar.
 
