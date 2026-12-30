@@ -24,8 +24,14 @@ Without TranslucentTB, it has its own background, dark or light like Windows.
 
 ## Install
 
-Download one of these from [Releases](https://github.com/shawnm07/TaskbarDrawer/releases), extract it, and double-click
-**TaskbarDrawer** inside.
+In a terminal, with [winget](https://learn.microsoft.com/windows/package-manager/winget/):
+
+```powershell
+winget install shawnm07.TaskbarDrawer
+```
+
+That installs the drawer without AppGroup. Or download one of these from
+[Releases](https://github.com/shawnm07/TaskbarDrawer/releases), extract it, and double-click **TaskbarDrawer** inside.
 
 | | `TaskbarDrawer-x.y.z.zip` | `TaskbarDrawer-x.y.z-with-AppGroup.zip` |
 |---|---|---|
